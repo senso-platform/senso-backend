@@ -33,7 +33,7 @@ GET /api/v1/stream ─► RealtimeStreamController ─► RealtimeStreamService 
 | `LiveValueThrottle` | `internal` | Не чаще 1 значения в секунду на устройство, лишнее сжимается до последнего |
 | `RealtimeDispatcher` | `internal` | Рассылка, удаление ушедших клиентов, heartbeat, закрытие по сроку, метрики |
 | `RealtimeStreamService` | `internal` | Открытие потока: лимиты, проверка прав, регистрация, событие `stream.ready` |
-| `RealtimeStreamController` | `internal.web` | `GET /api/v1/stream` |
+| `RealtimeStreamController` | `internal.web` | `GET /api/v1/stream` (префикс `/api/v1` добавляет `ApiPathConfig`) |
 | `RealtimeTopology` | `internal.messaging` | Анонимные очереди инстанса, привязка к `senso.notifications`, объявление обменников |
 | `LiveBindings` | `internal.messaging` | Динамические привязки `device.<uuid>`, восстановление после переподключения к брокеру |
 | `NotificationsListener` | `internal.messaging` | `senso.notifications` → владельцу |
@@ -210,5 +210,3 @@ await fetchEventSource(`/api/v1/stream?deviceIds=${ids.join(',')}`, {
 - Изменение прав применяется при переподключении (до 15 минут), а не мгновенно.
 - Медленный клиент может задержать рассылку на инстансе: отправка синхронная, в потоке листенера.
 - Поиск соединений пользователя — перебор реестра инстанса (достаточно для MVP).
-- Сгенерированные контроллеры identity сейчас отвечают по путям без `/api/v1` (контракт задаёт его в `servers`),
-  а `/stream` — по `/api/v1/stream`, как в ADR. Способ задания префикса нужно согласовать.
