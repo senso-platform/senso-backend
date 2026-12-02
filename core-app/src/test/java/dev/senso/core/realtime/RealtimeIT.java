@@ -17,6 +17,7 @@ import dev.senso.core.devices.api.DeviceView;
 import dev.senso.core.realtime.internal.RealtimeStreamService;
 import dev.senso.core.realtime.internal.SseConnectionRegistry;
 import dev.senso.core.realtime.internal.web.RealtimeStreamController;
+import dev.senso.core.shared.web.ApiPathConfig;
 import dev.senso.kernel.error.NotFoundException;
 import dev.senso.kernel.id.Ids;
 import dev.senso.kernel.security.CurrentUserId;
@@ -159,7 +160,7 @@ class RealtimeIT extends IntegrationTestBase {
                 ? ""
                 : "?deviceIds=" + Arrays.stream(deviceIds).map(UUID::toString).collect(Collectors.joining(","));
         HttpRequest.Builder request = HttpRequest.newBuilder(
-                        URI.create("http://localhost:" + port + RealtimeStreamController.PATH + query))
+                        URI.create("http://localhost:" + port + ApiPathConfig.API_PREFIX + RealtimeStreamController.PATH + query))
                 .header("Accept", "text/event-stream")
                 .GET();
         if (user != null) {

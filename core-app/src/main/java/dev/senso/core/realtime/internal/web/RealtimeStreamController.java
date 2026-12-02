@@ -19,7 +19,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @ApiRole
 public class RealtimeStreamController {
 
-    public static final String PATH = "/api/v1/stream";
+    /** Префикс /api/v1 добавляет ApiPathConfig. */
+    public static final String PATH = "/stream";
 
     /** Запрещает nginx буферизовать поток. */
     static final String NO_PROXY_BUFFERING = "X-Accel-Buffering";
