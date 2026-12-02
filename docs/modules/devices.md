@@ -43,6 +43,10 @@
 `DeviceQueries`:
 
 - `resolve(gatewayExternalId, deviceExternalId)` — доверенный worker lookup, возвращает только `ACTIVE`;
+- `resolveAnyStatus(gatewayExternalId, deviceExternalId)` — worker lookup без фильтра статуса: `alerts`
+  фиксирует события IDS и для `PENDING`/`DISABLED`/`REJECTED` устройств (владелец — владелец шлюза);
+- `resolveGateway(gatewayExternalId)` — worker lookup шлюза по внешнему MQTT-id; отдаёт `owner_id` без
+  MQTT-пароля и хэша, по нему `alerts` денормализует владельца;
 - `find(ownerId, deviceId)` — получение с проверкой владельца;
 - `list(ownerId, gatewayId, params)` — ограниченный курсором список владельца.
 

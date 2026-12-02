@@ -11,6 +11,15 @@ public interface DeviceQueries {
     /** Worker lookup: only approved, ACTIVE devices can accept telemetry. */
     Optional<DeviceView> resolve(String gatewayExternalId, String deviceExternalId);
 
+    /**
+     * Worker lookup regardless of status: alerts from the gateway IDS are recorded even for a device that is
+     * PENDING, DISABLED or REJECTED. Ownership still comes from the gateway.
+     */
+    Optional<DeviceView> resolveAnyStatus(String gatewayExternalId, String deviceExternalId);
+
+    /** Worker lookup of a gateway by its external MQTT id; includes the owner used to scope alerts. */
+    Optional<GatewayView> resolveGateway(String gatewayExternalId);
+
     /** A foreign device is indistinguishable from a missing device (404). */
     DeviceView find(UUID ownerId, UUID deviceId);
 

@@ -20,6 +20,11 @@ public final class RoutingKeys {
     public static final String DLQ_INVALID = "invalid";
     public static final String DLQ_FAILED = "failed";
 
+    /** Ключи доменных уведомлений в {@code senso.notifications} (SSE-события realtime). */
+    public static final String ALERT_CREATED = "alert.created";
+
+    public static final String ALERT_UPDATED = "alert.updated";
+
     /** Ключ для публикации валидного сообщения в {@code senso.validated}. */
     public static String forType(MessageType type) {
         return switch (type) {

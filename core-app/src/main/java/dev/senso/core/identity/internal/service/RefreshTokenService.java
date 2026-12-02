@@ -3,7 +3,9 @@ package dev.senso.core.identity.internal.service;
 import dev.senso.core.identity.internal.domain.RefreshToken;
 import dev.senso.core.identity.internal.repository.RefreshTokenRepository;
 import dev.senso.kernel.id.Ids;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
@@ -50,8 +52,8 @@ public class RefreshTokenService {
     private byte[] hash(String token) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return digest.digest(token.getBytes());
-        } catch (Exception e) {
+            return digest.digest(token.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("Failed to hash refresh token", e);
         }
     }

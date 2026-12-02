@@ -81,3 +81,6 @@ senso:
   jwt:
     public-key: ${SENSO_JWT_PUBLIC_KEY:}
     private-key: ${SENSO_JWT_PRIVATE_KEY:}
+  alerts:
+    # TTL дедупликации (gateway_id, message_id); ADR-0001 §8.4 — 7 дней. Чистит ProcessedMessagesCleanup.
+    processed-messages-retention: 7d

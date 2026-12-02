@@ -3,6 +3,7 @@ package dev.senso.core.devices.internal.service;
 import dev.senso.core.devices.api.DeviceQueries;
 import dev.senso.core.devices.api.DeviceStatus;
 import dev.senso.core.devices.api.DeviceView;
+import dev.senso.core.devices.api.GatewayView;
 import dev.senso.core.devices.internal.domain.Device;
 import dev.senso.core.devices.internal.domain.Gateway;
 import dev.senso.core.devices.internal.mapping.DeviceMapper;
@@ -49,6 +50,26 @@ public class DeviceService implements DeviceQueries {
                 .flatMap(gateway -> devices.findByGatewayIdAndExternalId(gateway.getId(), deviceExternalId))
                 .filter(device -> device.getStatus() == DeviceStatus.ACTIVE)
                 .map(mapper::toView);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<DeviceView> resolveAnyStatus(String gatewayExternalId, String deviceExternalId) {
+        if (gatewayExternalId == null || deviceExternalId == null) {
+            return Optional.empty();
+        }
+        return gateways.findByExternalId(gatewayExternalId)
+                .flatMap(gateway -> devices.findByGatewayIdAndExternalId(gateway.getId(), deviceExternalId))
+                .map(mapper::toView);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<GatewayView> resolveGateway(String gatewayExternalId) {
+        if (gatewayExternalId == null) {
+            return Optional.empty();
+        }
+        return gateways.findByExternalId(gatewayExternalId).map(mapper::toView);
     }
 
     @Override

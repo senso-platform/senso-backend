@@ -1,4 +1,3 @@
-// для аутентификации последующих запросов
 package dev.senso.core.identity.internal.domain;
 
 import jakarta.persistence.Column;

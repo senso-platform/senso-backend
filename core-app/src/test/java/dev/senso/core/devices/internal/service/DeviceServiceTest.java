@@ -120,6 +120,25 @@ class DeviceServiceTest {
     }
 
     @Test
+    void alertsUseAnyStatusDeviceLookupAndGatewayOwner() {
+        when(gateways.findByExternalId("gw-lab")).thenReturn(Optional.of(gateway));
+        when(devices.findByGatewayIdAndExternalId(gateway.getId(), device.getExternalId()))
+                .thenReturn(Optional.of(device));
+
+        assertThat(service.resolveAnyStatus("gw-lab", device.getExternalId()))
+                .get()
+                .extracting(view -> view.id())
+                .isEqualTo(device.getId());
+        assertThat(service.resolveAnyStatus("gw-unknown", device.getExternalId()))
+                .isEmpty();
+        assertThat(service.resolveGateway("gw-lab"))
+                .get()
+                .extracting(view -> view.ownerId())
+                .isEqualTo(OWNER);
+        assertThat(service.resolveGateway("gw-unknown")).isEmpty();
+    }
+
+    @Test
     void listRemainsOwnerScopedWithForeignCursorAndReadsOneExtraRow() {
         Device foreignCursorDevice = device(UUID.randomUUID());
         String cursor = new Cursor(foreignCursorDevice.getCreatedAt(), foreignCursorDevice.getId()).encode();
