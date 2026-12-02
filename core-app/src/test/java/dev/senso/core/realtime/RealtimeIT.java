@@ -159,8 +159,8 @@ class RealtimeIT extends IntegrationTestBase {
         String query = deviceIds.length == 0
                 ? ""
                 : "?deviceIds=" + Arrays.stream(deviceIds).map(UUID::toString).collect(Collectors.joining(","));
-        HttpRequest.Builder request = HttpRequest.newBuilder(
-                        URI.create("http://localhost:" + port + ApiPathConfig.API_PREFIX + RealtimeStreamController.PATH + query))
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(
+                        "http://localhost:" + port + ApiPathConfig.API_PREFIX + RealtimeStreamController.PATH + query))
                 .header("Accept", "text/event-stream")
                 .GET();
         if (user != null) {
