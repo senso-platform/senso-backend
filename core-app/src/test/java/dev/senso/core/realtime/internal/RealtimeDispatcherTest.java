@@ -33,7 +33,10 @@ class RealtimeDispatcherTest {
         assertThat(aliceTab1.sentEvents()).containsExactly("alert.created");
         assertThat(aliceTab2.sentEvents()).containsExactly("alert.created");
         assertThat(bobTab.sent()).isEmpty();
-        assertThat(meters.get("sse.events.sent").tag("event", "alert.created").counter().count())
+        assertThat(meters.get("sse.events.sent")
+                        .tag("event", "alert.created")
+                        .counter()
+                        .count())
                 .isEqualTo(2.0);
     }
 

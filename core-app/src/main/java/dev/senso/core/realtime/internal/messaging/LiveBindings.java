@@ -70,10 +70,6 @@ public class LiveBindings {
 
     private Binding binding(UUID deviceId) {
         return new Binding(
-                liveQueue.getName(),
-                DestinationType.QUEUE,
-                Exchanges.LIVE,
-                RoutingKeys.liveDevice(deviceId),
-                null);
+                liveQueue.getName(), DestinationType.QUEUE, Exchanges.LIVE, RoutingKeys.liveDevice(deviceId), null);
     }
 }

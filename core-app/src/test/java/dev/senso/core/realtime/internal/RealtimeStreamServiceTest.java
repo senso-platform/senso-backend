@@ -95,9 +95,9 @@ class RealtimeStreamServiceTest {
     void streamWithoutDevicesNeedsNoBinding() {
         service.open(OWNER, List.of());
 
-        assertThat(registry.connectionsOfUser(OWNER)).singleElement().satisfies(connection -> assertThat(
-                        connection.deviceIds())
-                .isEmpty());
+        assertThat(registry.connectionsOfUser(OWNER))
+                .singleElement()
+                .satisfies(connection -> assertThat(connection.deviceIds()).isEmpty());
         verify(bindings, never()).bind(any());
     }
 
@@ -107,8 +107,8 @@ class RealtimeStreamServiceTest {
         service.open(OWNER, List.of());
 
         assertThatThrownBy(() -> service.open(OWNER, List.of()))
-                .isInstanceOfSatisfying(SensoException.class, e -> assertThat(e.getStatus())
-                        .isEqualTo(429));
+                .isInstanceOfSatisfying(
+                        SensoException.class, e -> assertThat(e.getStatus()).isEqualTo(429));
         service.open(STRANGER, List.of());
 
         assertThat(registry.connectionsOfUser(OWNER)).hasSize(2);

@@ -86,7 +86,8 @@ class LiveTelemetryListenerTest {
 
     @Test
     void deviceIdIsTakenFromRoutingKey() {
-        assertThat(LiveTelemetryListener.deviceIdFrom(RoutingKeys.liveDevice(device))).isEqualTo(device);
+        assertThat(LiveTelemetryListener.deviceIdFrom(RoutingKeys.liveDevice(device)))
+                .isEqualTo(device);
         assertThat(LiveTelemetryListener.deviceIdFrom("telemetry.v1")).isNull();
         assertThat(LiveTelemetryListener.deviceIdFrom(null)).isNull();
     }

@@ -32,8 +32,7 @@ public class RealtimeTopology {
     }
 
     @Bean
-    Declarables realtimeDeclarables(
-            @Qualifier(NOTIFICATIONS_QUEUE_BEAN) Queue notificationsQueue) {
+    Declarables realtimeDeclarables(@Qualifier(NOTIFICATIONS_QUEUE_BEAN) Queue notificationsQueue) {
         FanoutExchange notifications = new FanoutExchange(Exchanges.NOTIFICATIONS, true, false);
         // Привязки к senso.live создаются по подписке.
         TopicExchange live = new TopicExchange(Exchanges.LIVE, true, false);
