@@ -1,0 +1,50 @@
+@startuml
+title realtime — доставка живой телеметрии пользователю
+
+autonumber
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName Arial
+
+participant "Датчик + шлюз\n(C++ / эмулятор)" as GW
+queue "RabbitMQ\namq.topic → q.ingest.raw" as Raw
+participant "ingest" as Ingest
+queue "senso.validated\n→ q.telemetry.writer" as Validated
+participant "core-worker\ntelemetry" as Telemetry
+database "PostgreSQL\ntelemetry.measurements" as DB
+queue "senso.live (topic)\n→ анонимная очередь инстанса" as Live
+participant "LiveTelemetryListener" as Listener
+participant "LiveValueThrottle" as Throttle
+participant "RealtimeDispatcher" as Dispatcher
+participant "SseConnectionRegistry" as Registry
+actor "Браузер владельца" as Browser
+
+GW -> Raw : MQTT senso/v1/gw/{gw}/telemetry\nTELEMETRY (QoS 1)
+Raw -> Ingest : сырые байты
+Ingest -> Ingest : JSON Schema, лимиты, gatewayId
+Ingest -> Validated : telemetry.v1 (ValidatedMessageV1)
+Validated -> Telemetry : пакет сэмплов
+Telemetry -> Telemetry : DeviceQueries.resolve(gw, "sensor-fridge-01")\n→ UUID устройства
+Telemetry -> DB : batchUpdate ON CONFLICT DO NOTHING
+DB --> Telemetry : commit
+note over Telemetry : не реализовано: публикатор\nsenso.live (после коммита,\nпотеря допустима)
+Telemetry -> Live : device.<uuid>\n{"deviceId":…, "ts":…, "metrics":{…}}
+note right of Live : доходит только если инстанс\nпривязал device.<uuid>\n(есть подписчики)
+Live -> Listener : Message
+Listener -> Listener : uuid из ключа == deviceId из тела?
+alt не совпал / не JSON
+  Listener -> Listener : drop + метрика realtime.messages.dropped
+else совпал
+  Listener -> Throttle : offer(deviceId, json, now)
+  alt прошла 1 секунда
+    Throttle --> Listener : json
+    Listener -> Dispatcher : sendLiveValue(deviceId, json)
+    Dispatcher -> Registry : connectionsWatching(deviceId)
+    Registry --> Dispatcher : соединения, подписанные на устройство
+    Dispatcher -> Browser : id: n\nevent: telemetry\ndata: {…}
+  else раньше срока
+    Throttle --> Listener : отложено (хранится последнее)
+    ... RealtimeMaintenance каждые 250 мс: drainDue → sendLiveValue ...
+  end
+end
+@enduml
