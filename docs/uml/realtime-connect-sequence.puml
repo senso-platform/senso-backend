@@ -1,0 +1,57 @@
+@startuml
+title realtime — открытие потока и проверка прав
+
+autonumber
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName Arial
+
+actor "Браузер" as Browser
+participant "nginx" as Proxy
+participant "Spring Security\n(shared.security —\nещё не реализовано)" as Security
+participant "RealtimeStreamController" as Controller
+participant "RealtimeStreamService" as Service
+participant "DeviceQueries\n(devices::api)" as Devices
+participant "SseConnectionRegistry" as Registry
+participant "LiveBindings" as Bindings
+queue "RabbitMQ\nsenso.live" as Live
+
+Browser -> Proxy : GET /api/v1/stream?deviceIds=d1,d2\nAuthorization: Bearer <JWT>\nAccept: text/event-stream
+Proxy -> Security
+Security -> Security : подпись RS256, срок exp
+alt токен не валиден
+  Security --> Browser : 401
+end
+Security -> Controller : запрос + контекст пользователя
+Controller -> Controller : CurrentUserId.currentUserId()
+alt пользователя нет
+  Controller --> Browser : 401 problem+json
+end
+Controller -> Service : open(userId, [d1, d2])
+Service -> Service : устройств ≤ 20? потоков пользователя < 5?
+alt нарушен лимит
+  Service --> Browser : 400 / 429 problem+json
+end
+loop каждое устройство
+  Service -> Devices : find(userId, deviceId)
+  alt чужое или нет такого
+    Devices --> Service : NotFoundException
+    Service --> Browser : 404 problem+json (поток не открыт)
+  end
+end
+Service -> Service : new SseEmitter, SseConnection(closesAt = now + 15 мин)
+Service -> Registry : register(connection)
+loop устройство без подписчиков на инстансе
+  Registry -> Bindings : bind(deviceId)
+  Bindings -> Live : declareBinding device.<uuid>
+end
+Service -> Browser : 200 text/event-stream\nevent: stream.ready
+... события, heartbeat каждые 15 с ...
+alt через 15 минут
+  Service -> Browser : сервер закрывает поток
+  Browser -> Browser : refresh токена,\nновое подключение (права проверяются снова)
+else клиент ушёл
+  Registry -> Registry : ошибка записи → unregister
+  Registry -> Bindings : unbind, если подписчиков не осталось
+end
+@enduml

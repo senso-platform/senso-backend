@@ -1,6 +1,7 @@
 package dev.senso.contracts.messaging;
 
 import dev.senso.contracts.mqtt.MessageType;
+import java.util.UUID;
 
 /** Routing keys. Never inline these strings in code (AGENTS.md §6). */
 public final class RoutingKeys {
@@ -17,6 +18,9 @@ public final class RoutingKeys {
     public static final String SECURITY_EVENT_V1 = "security.event.v1";
     public static final String GATEWAY_STATUS_V1 = "gateway.status.v1";
 
+    /** Префикс ключа живых значений в senso.live: device.<uuid>. */
+    public static final String LIVE_DEVICE_PREFIX = "device.";
+
     public static final String DLQ_INVALID = "invalid";
     public static final String DLQ_FAILED = "failed";
 
@@ -29,6 +33,11 @@ public final class RoutingKeys {
             case SECURITY_EVENT -> SECURITY_EVENT_V1;
             case GATEWAY_STATUS -> GATEWAY_STATUS_V1;
         };
+    }
+
+    /** Ключ живых значений устройства в {@code senso.live}: {@code device.<uuid>}. */
+    public static String liveDevice(UUID deviceId) {
+        return LIVE_DEVICE_PREFIX + deviceId;
     }
 
     private RoutingKeys() {}
