@@ -5,7 +5,7 @@ import random
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from uuid6 import uuid7
@@ -94,6 +94,20 @@ class MalformedResult:
     @property
     def messages(self) -> tuple[OutboundMessage, ...]:
         return (self.online, self.malformed, self.offline)
+
+
+@dataclass(frozen=True)
+class OutOfOrderResult:
+    boot_id: str
+    online: OutboundMessage
+    inventory: OutboundMessage
+    telemetry_a: OutboundMessage
+    telemetry_b: OutboundMessage
+    offline: OutboundMessage
+
+    @property
+    def messages(self) -> tuple[OutboundMessage, ...]:
+        return (self.online, self.inventory, self.telemetry_b, self.telemetry_a, self.offline)
 
 
 @dataclass(frozen=True)
@@ -304,6 +318,63 @@ def run_malformed(
         boot_id=session.boot_id,
         online=session.online,
         malformed=session.body[0],
+        offline=session.offline,
+    )
+
+
+def run_out_of_order(
+    config: EmulatorConfig,
+    *,
+    transport_factory: Callable[[EmulatorConfig, OutboundMessage], MqttTransport] | None = None,
+    clock: Callable[[], datetime] | None = None,
+) -> OutOfOrderResult:
+    clock = clock or _now
+    devices = build_device_plan(2, 0).inventory
+    random_source = random.Random(0)
+
+    def build_body(boot_id: str, sequence: int) -> _ScenarioBody:
+        inventory = build_device_inventory(
+            gateway_id=config.gateway_id,
+            boot_id=boot_id,
+            devices=devices,
+            message_id=uuid7(),
+            sent_at=clock(),
+            seq=sequence,
+        )
+        newer = clock() - timedelta(seconds=1)
+        older = newer - timedelta(seconds=1)
+        telemetry_a = build_telemetry(
+            gateway_id=config.gateway_id,
+            boot_id=boot_id,
+            samples=generate_telemetry_samples(devices, older, random_source),
+            message_id=uuid7(),
+            sent_at=older,
+            seq=sequence + 1,
+        )
+        telemetry_b = build_telemetry(
+            gateway_id=config.gateway_id,
+            boot_id=boot_id,
+            samples=generate_telemetry_samples(devices, newer, random_source),
+            message_id=uuid7(),
+            sent_at=newer,
+            seq=sequence + 2,
+        )
+        return _ScenarioBody((inventory, telemetry_b, telemetry_a), sequence + 3)
+
+    session = _run_graceful_session(
+        config,
+        build_body,
+        initial_device_count=len(devices),
+        final_device_count=len(devices),
+        transport_factory=transport_factory,
+        clock=clock,
+    )
+    return OutOfOrderResult(
+        boot_id=session.boot_id,
+        online=session.online,
+        inventory=session.body[0],
+        telemetry_a=session.body[2],
+        telemetry_b=session.body[1],
         offline=session.offline,
     )
 

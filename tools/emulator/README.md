@@ -3,7 +3,7 @@
 Утилита на Python 3.12 эмулирует один IoT-шлюз и публикует MQTT-сообщения,
 соответствующие JSON Schema из `../../contracts/mqtt`. Для MQTT-транспорта используется
 Paho MQTT, а для UUID v7 — пакет `uuid6`. Реализованы ограниченные сценарии
-`normal`, `offline`, `anomaly`, `discover`, `duplicate` и `malformed`.
+`normal`, `offline`, `anomaly`, `discover`, `duplicate`, `malformed` и `out-of-order`.
 
 Эмулятор работает по MQTT 3.1.1 и дожидается PUBACK после каждой публикации с QoS 1.
 Статусы `GATEWAY_STATUS` публикуются в retained-режиме в топик
@@ -15,6 +15,7 @@ Paho MQTT, а для UUID v7 — пакет `uuid6`. Реализованы ог
 получает UUID v7 в `messageId`. В обычных сценариях `seq` монотонно увеличивается.
 Исключение — вторая публикация в `duplicate`, которая намеренно повторяет то же
 логическое сообщение без изменения `seq` и `messageId`.
+В `out-of-order` два подготовленных сообщения намеренно публикуются в обратном порядке `seq`.
 
 До MQTT CONNECT регистрируется retained Last Will со статусом OFFLINE. Last Will имеет тот же
 `bootId`, собственный UUID v7 `messageId` и не содержит `seq`, так как брокер может
@@ -147,6 +148,7 @@ docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-dep
 docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-deps emulator discover
 docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-deps emulator duplicate
 docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-deps emulator malformed --variant broken-json
+docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-deps emulator out-of-order
 ```
 
 `--no-deps` следует использовать только после успешного `up -d --wait rabbitmq`. Без него Compose
@@ -236,6 +238,47 @@ $env:SENSO_EMULATOR_PASSWORD = 'emulator-dev-pass'
 python -m senso_emulator duplicate
 ```
 
+## Запуск `out-of-order`
+
+Сценарий имитирует доставку буферизованных измерений вне порядка. В отличие от `malformed`,
+каждое сообщение соответствует JSON Schema; меняется порядок публикации двух сообщений.
+Шлюз создаёт TELEMETRY A с `seq=2`, затем TELEMETRY B с `seq=3`, но отправляет сначала B, потом A:
+
+1. retained `GATEWAY_STATUS: ONLINE` — `seq=0`;
+2. `DEVICE_INVENTORY` с двумя устройствами — `seq=1`;
+3. TELEMETRY B — `seq=3`, `sentAt=T`, `sample.ts=T`;
+4. TELEMETRY A — `seq=2`, `sentAt=T−1 секунда`, `sample.ts=T−1 секунда`;
+5. retained `GATEWAY_STATUS: OFFLINE` — `seq=4`;
+6. MQTT DISCONNECT.
+
+`T` на одну секунду раньше времени генерации: обе телеметрии имитируют данные из буфера и не
+относятся к будущему. Для всех сообщений используется один `bootId`, каждое логическое сообщение
+получает отдельный UUID v7. Разные `sample.ts` позволяют избежать конфликта ключа измерения
+`(device_id, metric, ts)` в БД. Генератор использует фиксированный seed `0`; порядок и значения
+измерений воспроизводимы, тогда как UUID и timestamps создаются заново при каждом запуске.
+
+Каждая публикация выполняется с QoS 1 и ожиданием PUBACK. PUBACK подтверждает приём RabbitMQ,
+но не обработку в `ingest-app` и не запись в БД. Порядок публикаций не гарантирует порядок
+завершения обработки backend: сообщения могут обрабатываться параллельно. Фактическую обработку
+статусов, inventory и запись телеметрии требуется подтверждать отдельно на изолированном стенде.
+
+Локальный запуск из `tools/emulator`:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+$env:SENSO_EMULATOR_PASSWORD = 'emulator-dev-pass'
+python -m senso_emulator out-of-order
+```
+
+Запуск в Docker Compose из корня репозитория после готовности RabbitMQ:
+
+```powershell
+docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-deps `
+  emulator out-of-order
+```
+
+Успешная сессия завершается с кодом `0`, ошибка конфигурации — с кодом `2`, ошибка MQTT — с кодом `3`.
+
 ## Запуск `malformed`
 
 Сценарий `malformed` публикует одно намеренно некорректное сообщение для негативной проверки
@@ -311,16 +354,17 @@ python -m ruff check .
 ```
 
 Интеграционные тесты запускаются только явно и только с изолированным одноразовым
-RabbitMQ. Тесты создают и удаляют собственную временную `q.ingest.raw`; не направляйте их
-на общий Compose-брокер. Тест `normal --once` читает все сообщения и проверяет точные
+RabbitMQ. Каждый тест создаёт собственные временные очередь и пользователя шлюза с уникальными
+именами и удаляет их после проверки; `q.ingest.raw` не читается и не удаляется. Не направляйте
+тесты на общий Compose-брокер. Тест `normal --once` читает все сообщения и проверяет точные
 `messageId`, содержимое, шлюз, `bootId`, монотонность `seq`, типы и порядок, а не только
 изменение глубины очереди.
 
 Тест Last Will дополнительно создаёт позднюю MQTT-подписку и требует от брокера доставить
 ожидаемый retained OFFLINE с QoS 1. Затем тест запускает новую сессию `normal --once`, проверяет
 новый `bootId` и замену retained-статуса на явный финальный OFFLINE из этой сессии.
-Тесты отказываются запускаться, если `q.ingest.raw` уже существует, поэтому ошибочно заданный
-флаг изоляции не приведёт к удалению или чтению общей очереди. Интеграционный тест событий
+Тесты отказываются запускаться, если `q.ingest.raw` уже существует; это дополнительная проверка,
+а не замена отдельного брокера. Интеграционный тест событий
 читает фактические доставки брокера для `anomaly`, `discover` и `duplicate` и сравнивает два
 дублирующихся payload побайтно.
 
@@ -330,22 +374,25 @@ RabbitMQ. Тесты создают и удаляют собственную в�
 $env:SENSO_RUN_MQTT_INTEGRATION = '1'
 $env:SENSO_MQTT_INTEGRATION_ISOLATED = '1'
 $env:SENSO_EMULATOR_PASSWORD = 'emulator-dev-pass'
-$env:SENSO_RABBIT_ADMIN_USER = 'gw-emulator-01'
-$env:SENSO_RABBIT_ADMIN_PASSWORD = 'emulator-dev-pass'
+$env:SENSO_RABBIT_ADMIN_USER = '<администратор тестового брокера>'
+$env:SENSO_RABBIT_ADMIN_PASSWORD = '<пароль администратора тестового брокера>'
 $env:SENSO_RABBIT_VHOST = '/'
 python -m pytest -m integration
 ```
 
 Дополнительно можно задать `SENSO_RABBIT_MANAGEMENT_URL` (по умолчанию
 `http://localhost:15672`) и обычные MQTT-настройки, перечисленные выше. Без обоих явных флагов
-явного разрешения обоими флагами интеграционные тесты пропускаются; пропуск не является
+интеграционные тесты пропускаются; пропуск не является
 доказательством работоспособности.
+MQTT-адрес и Management API должны указывать на один и тот же одноразовый брокер. Администратору
+нужны права создания и удаления пользователей, topic permissions, очередей и bindings, а также
+MQTT-подписки на status для проверки retained Last Will.
 
 ## Текущие ограничения
 
 - Эмулятор работает с одним шлюзом и реализует ограниченные сценарии `normal`, `offline`,
-  `anomaly`, `discover`, `duplicate` и `malformed`.
-- Сценарии `out-of-order` и `flood` пока не реализованы.
+  `anomaly`, `discover`, `duplicate`, `malformed` и `out-of-order`.
+- Сценарий `flood` пока не реализован.
 - Используется MQTT 3.1.1 без TLS, что соответствует локальной Compose-конфигурации.
 - JSON Schema не включаются в Python-пакет и не копируются: тестам требуется репозиторий
   с рабочей копией сабмодуля `contracts`.

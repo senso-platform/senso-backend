@@ -3,10 +3,14 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from uuid import uuid4
 
 import paho.mqtt.client as mqtt
@@ -19,13 +23,35 @@ from senso_emulator.scenarios import (
     run_duplicate,
     run_normal,
     run_offline,
+    run_out_of_order,
 )
 
 pytestmark = pytest.mark.integration
 _NOT_FOUND = object()
 
 
-def test_normal_once_delivers_complete_session_to_ingest_queue() -> None:
+@dataclass(frozen=True)
+class IntegrationResources:
+    admin_user: str
+    admin_password: str = field(repr=False)
+    vhost: str
+    queue: str
+    gateway_id: str
+    gateway_password: str = field(repr=False)
+
+    def config(self, arguments: list[str]) -> EmulatorConfig:
+        return replace(
+            load_config(
+                parse_args(arguments),
+                {**os.environ, "SENSO_EMULATOR_PASSWORD": self.gateway_password},
+            ),
+            gateway_id=self.gateway_id,
+            password=self.gateway_password,
+        )
+
+
+@pytest.fixture
+def integration_resources() -> Iterator[IntegrationResources]:
     if os.environ.get("SENSO_RUN_MQTT_INTEGRATION") != "1":
         pytest.skip("set SENSO_RUN_MQTT_INTEGRATION=1 to run broker integration tests")
     if os.environ.get("SENSO_MQTT_INTEGRATION_ISOLATED") != "1":
@@ -34,32 +60,81 @@ def test_normal_once_delivers_complete_session_to_ingest_queue() -> None:
     admin_user = os.environ.get("SENSO_RABBIT_ADMIN_USER")
     admin_password = os.environ.get("SENSO_RABBIT_ADMIN_PASSWORD")
     if not admin_user or not admin_password:
-        pytest.skip("RabbitMQ management credentials are not configured")
+        pytest.fail("RabbitMQ management credentials are not configured")
 
-    config = load_config(parse_args(["normal", "--once"]))
     vhost = os.environ.get("SENSO_RABBIT_VHOST", "/")
-    queue = "q.ingest.raw"
-    routing_key = f"senso.v1.gw.{config.gateway_id}.*"
-    if _queue_exists(admin_user, admin_password, vhost, queue):
+    if _queue_exists(admin_user, admin_password, vhost, "q.ingest.raw"):
         pytest.fail("refusing to use a pre-existing q.ingest.raw; broker is not disposable")
 
+    suffix = uuid4().hex
+    queue = f"q.senso-emulator-test.{suffix}"
+    gateway_id = f"gw-test-{suffix}"
+    gateway_password = secrets.token_urlsafe(24)
+    quoted_user = urllib.parse.quote(gateway_id, safe="")
+    quoted_vhost = urllib.parse.quote(vhost, safe="")
+    topic_prefix = f"^senso\\.v1\\.gw\\.{re.escape(gateway_id)}\\."
+    user_created = False
     queue_created = False
     try:
-        _create_test_queue(admin_user, admin_password, vhost, queue)
-        queue_created = True
-        _bind_test_queue(admin_user, admin_password, vhost, queue, routing_key)
-        result = run_normal(config)
-        documents = _wait_for_messages(
+        _request(
             admin_user,
             admin_password,
-            vhost,
-            queue,
-            timeout=config.timeout,
-            expected_count=len(result.messages),
+            "PUT",
+            f"/api/users/{quoted_user}",
+            {"password": gateway_password, "tags": []},
+        )
+        user_created = True
+        _request(
+            admin_user,
+            admin_password,
+            "PUT",
+            f"/api/permissions/{quoted_vhost}/{quoted_user}",
+            {
+                "configure": "^mqtt-.*",
+                "write": "^(amq\\.topic|mqtt-.*)$",
+                "read": "^(amq\\.topic|mqtt-.*)$",
+            },
+        )
+        _request(
+            admin_user,
+            admin_password,
+            "PUT",
+            f"/api/topic-permissions/{quoted_vhost}/{quoted_user}",
+            {
+                "exchange": "amq.topic",
+                "write": topic_prefix + "(telemetry|events|status|ack)$",
+                "read": topic_prefix + "cmd$",
+            },
+        )
+        _create_test_queue(admin_user, admin_password, vhost, queue)
+        queue_created = True
+        _bind_test_queue(admin_user, admin_password, vhost, queue, f"senso.v1.gw.{gateway_id}.*")
+        yield IntegrationResources(
+            admin_user, admin_password, vhost, queue, gateway_id, gateway_password
         )
     finally:
-        if queue_created:
-            _delete_test_queue(admin_user, admin_password, vhost, queue)
+        try:
+            if queue_created:
+                _delete_test_queue(admin_user, admin_password, vhost, queue)
+        finally:
+            if user_created:
+                _request(admin_user, admin_password, "DELETE", f"/api/users/{quoted_user}")
+
+
+def test_normal_once_delivers_complete_session_to_ingest_queue(
+    integration_resources: IntegrationResources,
+) -> None:
+    resources = integration_resources
+    config = resources.config(["normal", "--once"])
+    result = run_normal(config)
+    documents = _wait_for_messages(
+        resources.admin_user,
+        resources.admin_password,
+        resources.vhost,
+        resources.queue,
+        timeout=config.timeout,
+        expected_count=len(result.messages),
+    )
 
     expected_ids = {message.document["messageId"] for message in result.messages}
     owned = [document for document in documents if document.get("messageId") in expected_ids]
@@ -80,69 +155,77 @@ def test_normal_once_delivers_complete_session_to_ingest_queue() -> None:
     assert owned[-1]["payload"]["state"] == "OFFLINE"
 
 
-def test_offline_emits_retained_last_will_and_next_boot_replaces_status() -> None:
-    if os.environ.get("SENSO_RUN_MQTT_INTEGRATION") != "1":
-        pytest.skip("set SENSO_RUN_MQTT_INTEGRATION=1 to run broker integration tests")
-    if os.environ.get("SENSO_MQTT_INTEGRATION_ISOLATED") != "1":
-        pytest.skip("integration test requires an explicitly isolated disposable broker")
+def test_out_of_order_delivers_five_messages_to_isolated_broker(
+    integration_resources: IntegrationResources,
+) -> None:
+    resources = integration_resources
+    config = resources.config(["out-of-order"])
+    result = run_out_of_order(config)
+    deliveries = _wait_for_deliveries(
+        resources.admin_user,
+        resources.admin_password,
+        resources.vhost,
+        resources.queue,
+        timeout=config.timeout,
+        expected_count=5,
+    )
+    payloads = [delivery.payload for delivery in deliveries]
 
-    admin_user = os.environ.get("SENSO_RABBIT_ADMIN_USER")
-    admin_password = os.environ.get("SENSO_RABBIT_ADMIN_PASSWORD")
-    if not admin_user or not admin_password:
-        pytest.skip("RabbitMQ management credentials are not configured")
+    assert payloads == [message.payload for message in result.messages]
+    assert [delivery.routing_key for delivery in deliveries] == [
+        f"senso.v1.gw.{config.gateway_id}.{channel}"
+        for channel in ("status", "events", "telemetry", "telemetry", "status")
+    ]
+    documents = [json.loads(payload) for payload in payloads]
+    assert [document["seq"] for document in documents] == [0, 1, 3, 2, 4]
+    assert len({document["messageId"] for document in documents}) == 5
+    assert all(document["bootId"] == result.boot_id for document in documents)
+    assert [document["type"] for document in documents] == [
+        "GATEWAY_STATUS",
+        "DEVICE_INVENTORY",
+        "TELEMETRY",
+        "TELEMETRY",
+        "GATEWAY_STATUS",
+    ]
+    assert documents[2]["sentAt"] > documents[3]["sentAt"]
 
-    offline_config = load_config(parse_args(["offline"]))
-    normal_config = load_config(parse_args(["normal", "--once"]))
-    vhost = os.environ.get("SENSO_RABBIT_VHOST", "/")
-    queue = "q.ingest.raw"
-    routing_key = f"senso.v1.gw.{offline_config.gateway_id}.*"
-    if _queue_exists(admin_user, admin_password, vhost, queue):
-        pytest.fail("refusing to use a pre-existing q.ingest.raw; broker is not disposable")
 
-    queue_created = False
-    try:
-        _create_test_queue(admin_user, admin_password, vhost, queue)
-        queue_created = True
-        _bind_test_queue(admin_user, admin_password, vhost, queue, routing_key)
+def test_offline_emits_retained_last_will_and_next_boot_replaces_status(
+    integration_resources: IntegrationResources,
+) -> None:
+    resources = integration_resources
+    admin_user, admin_password = resources.admin_user, resources.admin_password
+    vhost, queue = resources.vhost, resources.queue
+    offline_config = resources.config(["offline"])
+    normal_config = resources.config(["normal", "--once"])
 
-        offline_result = run_offline(offline_config)
-        offline_documents = _wait_for_messages(
-            admin_user,
-            admin_password,
-            vhost,
-            queue,
-            timeout=offline_config.timeout,
-            expected_count=2,
-        )
-        retained_will = _read_retained_status(
-            offline_config,
-            admin_user,
-            admin_password,
-        )
-        _wait_for_gateway_connection_to_settle(
-            admin_user,
-            admin_password,
-            offline_config.gateway_id,
-            timeout=offline_config.timeout,
-        )
+    offline_result = run_offline(offline_config)
+    offline_documents = _wait_for_messages(
+        admin_user,
+        admin_password,
+        vhost,
+        queue,
+        timeout=offline_config.timeout,
+        expected_count=2,
+    )
+    retained_will = _read_retained_status(offline_config, admin_user, admin_password)
+    _wait_for_gateway_connection_to_settle(
+        admin_user,
+        admin_password,
+        offline_config.gateway_id,
+        timeout=offline_config.timeout,
+    )
 
-        normal_result = run_normal(normal_config)
-        normal_documents = _wait_for_messages(
-            admin_user,
-            admin_password,
-            vhost,
-            queue,
-            timeout=normal_config.timeout,
-            expected_count=len(normal_result.messages),
-        )
-        retained_after_normal = _read_retained_status(
-            normal_config,
-            admin_user,
-            admin_password,
-        )
-    finally:
-        if queue_created:
-            _delete_test_queue(admin_user, admin_password, vhost, queue)
+    normal_result = run_normal(normal_config)
+    normal_documents = _wait_for_messages(
+        admin_user,
+        admin_password,
+        vhost,
+        queue,
+        timeout=normal_config.timeout,
+        expected_count=len(normal_result.messages),
+    )
+    retained_after_normal = _read_retained_status(normal_config, admin_user, admin_password)
 
     assert offline_documents == [
         offline_result.online.document,
@@ -173,68 +256,49 @@ def test_offline_emits_retained_last_will_and_next_boot_replaces_status() -> Non
     assert retained_after_normal_document == normal_result.offline.document
 
 
-def test_event_scenarios_deliver_contract_messages_and_exact_duplicate_bytes() -> None:
-    if os.environ.get("SENSO_RUN_MQTT_INTEGRATION") != "1":
-        pytest.skip("set SENSO_RUN_MQTT_INTEGRATION=1 to run broker integration tests")
-    if os.environ.get("SENSO_MQTT_INTEGRATION_ISOLATED") != "1":
-        pytest.skip("integration test requires an explicitly isolated disposable broker")
+def test_event_scenarios_deliver_contract_messages_and_exact_duplicate_bytes(
+    integration_resources: IntegrationResources,
+) -> None:
+    resources = integration_resources
+    admin_user, admin_password = resources.admin_user, resources.admin_password
+    vhost, queue = resources.vhost, resources.queue
+    config = resources.config(["anomaly"])
 
-    admin_user = os.environ.get("SENSO_RABBIT_ADMIN_USER")
-    admin_password = os.environ.get("SENSO_RABBIT_ADMIN_PASSWORD")
-    if not admin_user or not admin_password:
-        pytest.skip("RabbitMQ management credentials are not configured")
+    anomaly = run_anomaly(config)
+    anomaly_payloads = _wait_for_payloads(
+        admin_user,
+        admin_password,
+        vhost,
+        queue,
+        timeout=config.timeout,
+        expected_count=len(anomaly.messages),
+    )
+    _wait_for_gateway_connection_to_settle(
+        admin_user, admin_password, config.gateway_id, timeout=config.timeout
+    )
 
-    config = load_config(parse_args(["anomaly"]))
-    vhost = os.environ.get("SENSO_RABBIT_VHOST", "/")
-    queue = "q.ingest.raw"
-    routing_key = f"senso.v1.gw.{config.gateway_id}.*"
-    if _queue_exists(admin_user, admin_password, vhost, queue):
-        pytest.fail("refusing to use a pre-existing q.ingest.raw; broker is not disposable")
+    discover = run_discover(config)
+    discover_payloads = _wait_for_payloads(
+        admin_user,
+        admin_password,
+        vhost,
+        queue,
+        timeout=config.timeout,
+        expected_count=len(discover.messages),
+    )
+    _wait_for_gateway_connection_to_settle(
+        admin_user, admin_password, config.gateway_id, timeout=config.timeout
+    )
 
-    queue_created = False
-    try:
-        _create_test_queue(admin_user, admin_password, vhost, queue)
-        queue_created = True
-        _bind_test_queue(admin_user, admin_password, vhost, queue, routing_key)
-
-        anomaly = run_anomaly(config)
-        anomaly_payloads = _wait_for_payloads(
-            admin_user,
-            admin_password,
-            vhost,
-            queue,
-            timeout=config.timeout,
-            expected_count=len(anomaly.messages),
-        )
-        _wait_for_gateway_connection_to_settle(
-            admin_user, admin_password, config.gateway_id, timeout=config.timeout
-        )
-
-        discover = run_discover(config)
-        discover_payloads = _wait_for_payloads(
-            admin_user,
-            admin_password,
-            vhost,
-            queue,
-            timeout=config.timeout,
-            expected_count=len(discover.messages),
-        )
-        _wait_for_gateway_connection_to_settle(
-            admin_user, admin_password, config.gateway_id, timeout=config.timeout
-        )
-
-        duplicate = run_duplicate(config)
-        duplicate_payloads = _wait_for_payloads(
-            admin_user,
-            admin_password,
-            vhost,
-            queue,
-            timeout=config.timeout,
-            expected_count=len(duplicate.messages),
-        )
-    finally:
-        if queue_created:
-            _delete_test_queue(admin_user, admin_password, vhost, queue)
+    duplicate = run_duplicate(config)
+    duplicate_payloads = _wait_for_payloads(
+        admin_user,
+        admin_password,
+        vhost,
+        queue,
+        timeout=config.timeout,
+        expected_count=len(duplicate.messages),
+    )
 
     assert [json.loads(payload) for payload in anomaly_payloads] == [
         message.document for message in anomaly.messages
@@ -415,11 +479,34 @@ def _wait_for_payloads(
     timeout: float,
     expected_count: int,
 ) -> list[bytes]:
+    return [
+        delivery.payload
+        for delivery in _wait_for_deliveries(
+            username, password, vhost, queue, timeout=timeout, expected_count=expected_count
+        )
+    ]
+
+
+@dataclass(frozen=True)
+class Delivery:
+    payload: bytes
+    routing_key: str
+
+
+def _wait_for_deliveries(
+    username: str,
+    password: str,
+    vhost: str,
+    queue: str,
+    *,
+    timeout: float,
+    expected_count: int,
+) -> list[Delivery]:
     quoted_vhost = urllib.parse.quote(vhost, safe="")
     quoted_queue = urllib.parse.quote(queue, safe="")
-    payloads: list[bytes] = []
+    deliveries: list[Delivery] = []
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and len(payloads) < expected_count:
+    while time.monotonic() < deadline and len(deliveries) < expected_count:
         messages = _request(
             username,
             password,
@@ -428,12 +515,14 @@ def _wait_for_payloads(
             {"count": 10, "ackmode": "ack_requeue_false", "encoding": "base64"},
         )
         for message in messages:
-            payloads.append(base64.b64decode(message["payload"]))
-        if len(payloads) < expected_count:
+            deliveries.append(
+                Delivery(base64.b64decode(message["payload"]), message["routing_key"])
+            )
+        if len(deliveries) < expected_count:
             time.sleep(0.1)
-    if len(payloads) < expected_count:
-        pytest.fail(f"q.ingest.raw did not receive {expected_count} messages before the timeout")
-    return payloads
+    if len(deliveries) < expected_count:
+        pytest.fail(f"test queue did not receive {expected_count} messages before the timeout")
+    return deliveries
 
 
 def _delete_test_queue(username: str, password: str, vhost: str, queue: str) -> None:

@@ -13,6 +13,7 @@ from senso_emulator.scenarios import (
     run_malformed,
     run_normal,
     run_offline,
+    run_out_of_order,
 )
 
 
@@ -38,6 +39,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.scenario == "malformed":
             run_malformed(config, args.variant)
+            return 0
+        if args.scenario == "out-of-order":
+            run_out_of_order(config)
             return 0
         raise ConfigError("unsupported scenario")
     except ConfigError as exc:
