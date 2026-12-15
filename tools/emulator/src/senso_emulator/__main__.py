@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 
 from senso_emulator.config import ConfigError, load_config, parse_args
+from senso_emulator.flood import run_flood
 from senso_emulator.mqtt_transport import MqttTransportError
 from senso_emulator.scenarios import (
     run_anomaly,
@@ -38,6 +39,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.scenario == "malformed":
             run_malformed(config, args.variant)
+            return 0
+        if args.scenario == "flood":
+            try:
+                run_flood(config, args.messages, args.rate)
+            except KeyboardInterrupt:
+                print("interrupted", file=sys.stderr)
+                return 130
             return 0
         raise ConfigError("unsupported scenario")
     except ConfigError as exc:
