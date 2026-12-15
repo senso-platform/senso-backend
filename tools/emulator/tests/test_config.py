@@ -86,7 +86,7 @@ def test_loads_offline_connection_options() -> None:
     assert config.timeout == 4.0
 
 
-@pytest.mark.parametrize("scenario", ["anomaly", "duplicate"])
+@pytest.mark.parametrize("scenario", ["anomaly", "duplicate", "out-of-order"])
 def test_loads_event_scenario_connection_options(scenario: str) -> None:
     args = parse_args([scenario, "--gateway-id", "gw-event-01"])
 

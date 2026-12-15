@@ -27,6 +27,7 @@ def test_offline_cli_success_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
         ("anomaly", "run_anomaly"),
         ("discover", "run_discover"),
         ("duplicate", "run_duplicate"),
+        ("out-of-order", "run_out_of_order"),
     ],
 )
 def test_new_scenario_cli_success_exit_code(
@@ -87,6 +88,7 @@ def test_offline_cli_transport_error_exit_code(monkeypatch: pytest.MonkeyPatch) 
         ("anomaly", "run_anomaly"),
         ("discover", "run_discover"),
         ("duplicate", "run_duplicate"),
+        ("out-of-order", "run_out_of_order"),
     ],
 )
 def test_new_scenario_transport_error_exit_code(
@@ -111,3 +113,9 @@ def test_malformed_cli_transport_error_exit_code(monkeypatch: pytest.MonkeyPatch
     )
 
     assert main(["malformed", "--variant", "broken-json"]) == 3
+
+
+def test_out_of_order_cli_requires_password(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SENSO_EMULATOR_PASSWORD", raising=False)
+
+    assert main(["out-of-order"]) == 2

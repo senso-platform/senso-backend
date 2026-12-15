@@ -98,6 +98,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     duplicate = subparsers.add_parser("duplicate", help="publish one logical event twice")
     _add_connection_arguments(duplicate)
 
+    out_of_order = subparsers.add_parser(
+        "out-of-order", help="publish telemetry messages in reverse order"
+    )
+    _add_connection_arguments(out_of_order)
+
     malformed = subparsers.add_parser("malformed", help="publish one intentionally invalid message")
     _add_connection_arguments(malformed)
     malformed.add_argument(
