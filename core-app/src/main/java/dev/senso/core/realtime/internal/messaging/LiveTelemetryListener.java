@@ -43,7 +43,9 @@ public class LiveTelemetryListener {
         this.clock = clock;
     }
 
-    @RabbitListener(queues = "#{" + RealtimeTopology.LIVE_QUEUE_BEAN + ".name}")
+    @RabbitListener(
+            messageConverter = RealtimeTopology.RAW_CONVERTER,
+            queues = "#{" + RealtimeTopology.LIVE_QUEUE_BEAN + ".name}")
     public void onLiveValue(Message message) {
         String routingKey = message.getMessageProperties().getReceivedRoutingKey();
         UUID deviceId = deviceIdFrom(routingKey);

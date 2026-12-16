@@ -13,6 +13,8 @@ RUN python -m pip install --no-cache-dir . \
     && useradd --system --gid senso --no-create-home \
         --home-dir /nonexistent --shell /usr/sbin/nologin senso
 
+COPY mvp_smoke.py ./
+
 USER senso:senso
 
 ENTRYPOINT ["python", "-m", "senso_emulator"]

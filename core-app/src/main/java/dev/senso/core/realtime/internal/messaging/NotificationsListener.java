@@ -40,7 +40,9 @@ public class NotificationsListener {
         this.meterRegistry = meterRegistry;
     }
 
-    @RabbitListener(queues = "#{" + RealtimeTopology.NOTIFICATIONS_QUEUE_BEAN + ".name}")
+    @RabbitListener(
+            messageConverter = RealtimeTopology.RAW_CONVERTER,
+            queues = "#{" + RealtimeTopology.NOTIFICATIONS_QUEUE_BEAN + ".name}")
     public void onNotification(Message message) {
         String event = message.getMessageProperties().getReceivedRoutingKey();
         if (!isAllowedEventName(event)) {

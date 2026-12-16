@@ -63,6 +63,7 @@ docker compose -f deploy/docker-compose.yml --profile app up -d    # + прил�
 - Логи: SLF4J, структурированные поля через MDC (`traceId`, `gatewayId`, `deviceId`, `messageId`, `userId`). Никогда не логировать пароли, токены, refresh-cookie, MQTT-пароли, подписи.
 - Конфигурация: `@ConfigurationProperties` records с префиксом `senso.<module>`, не `@Value` по коду.
 - Не добавлять новые зависимости в `pom.xml` без необходимости. Если добавил — версия через `<properties>`, объясни зачем в описании PR.
+- Javadoc и комментарии в коде — на русском, как этот файл и README; английский остаётся в именах и терминах без устоявшегося перевода (keyset, outbox, DLQ).
 
 ## 5. База данных и Flyway
 

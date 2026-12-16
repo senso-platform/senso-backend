@@ -2,7 +2,7 @@ package dev.senso.kernel.page;
 
 import dev.senso.kernel.error.ValidationException;
 
-/** Query parameters for cursor-paginated lists. */
+/** Параметры запроса для списков с курсорной пагинацией. */
 public record PageRequestParams(int limit, String cursor) {
 
     public static final int DEFAULT_LIMIT = 50;

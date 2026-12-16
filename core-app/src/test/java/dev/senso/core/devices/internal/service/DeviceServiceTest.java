@@ -43,7 +43,11 @@ class DeviceServiceTest {
     @BeforeEach
     void setUp() {
         service = new DeviceService(
-                devices, gateways, Mappers.getMapper(DeviceMapper.class), Clock.fixed(NOW, ZoneOffset.UTC));
+                devices,
+                gateways,
+                Mappers.getMapper(DeviceMapper.class),
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                mock(RegistryEvents.class));
         gateway = new Gateway(UUID.randomUUID(), OWNER, "gw-lab", "lab", "hash", NOW);
         device = device(gateway.getId());
     }
@@ -143,13 +147,14 @@ class DeviceServiceTest {
         Device foreignCursorDevice = device(UUID.randomUUID());
         String cursor = new Cursor(foreignCursorDevice.getCreatedAt(), foreignCursorDevice.getId()).encode();
         Device extra = device(gateway.getId());
-        when(devices.findPage(OWNER, null, NOW, foreignCursorDevice.getId(), 2)).thenReturn(List.of(device, extra));
+        when(devices.findPage(OWNER, null, null, null, null, null, NOW, foreignCursorDevice.getId(), 2))
+                .thenReturn(List.of(device, extra));
 
         var page = service.list(OWNER, null, new PageRequestParams(1, cursor));
 
         assertThat(page.items()).extracting(view -> view.id()).containsExactly(device.getId());
         assertThat(Cursor.decode(page.nextCursor())).isEqualTo(new Cursor(NOW, device.getId()));
-        verify(devices).findPage(OWNER, null, NOW, foreignCursorDevice.getId(), 2);
+        verify(devices).findPage(OWNER, null, null, null, null, null, NOW, foreignCursorDevice.getId(), 2);
     }
 
     @Test

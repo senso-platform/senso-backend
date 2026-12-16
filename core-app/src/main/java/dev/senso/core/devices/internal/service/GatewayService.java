@@ -5,6 +5,7 @@ import dev.senso.core.devices.internal.domain.Gateway;
 import dev.senso.core.devices.internal.mapping.DeviceMapper;
 import dev.senso.core.devices.internal.repository.GatewayRepository;
 import dev.senso.core.identity.api.IdentityApi;
+import dev.senso.kernel.error.ConflictException;
 import dev.senso.kernel.error.NotFoundException;
 import dev.senso.kernel.error.ValidationException;
 import dev.senso.kernel.id.Ids;
@@ -44,6 +45,11 @@ public class GatewayService {
 
     @Transactional
     public RegisteredGateway create(UUID ownerId, String name) {
+        return create(ownerId, name, null);
+    }
+
+    @Transactional
+    public RegisteredGateway create(UUID ownerId, String name, UUID idempotencyKey) {
         validateName(name);
         if (ownerId == null || !identity.existsById(ownerId)) {
             throw new NotFoundException("User not found");
@@ -52,8 +58,12 @@ public class GatewayService {
         random.nextBytes(secret);
         String password = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
         UUID id = Ids.newId();
-        Gateway gateway =
-                gateways.save(new Gateway(id, ownerId, "gw-" + id, name, passwords.encode(password), clock.instant()));
+        Gateway gateway = new Gateway(id, ownerId, "gw-" + id, name, passwords.encode(password), clock.instant());
+        if (idempotencyKey == null) {
+            gateway = gateways.save(gateway);
+        } else if (gateways.insertRegistration(gateway, idempotencyKey) == 0) {
+            throw new ConflictException("Gateway registration key already used");
+        }
         try (var user = MDC.putCloseable("userId", ownerId.toString());
                 var gatewayId = MDC.putCloseable("gatewayId", id.toString())) {
             log.info("Gateway registered");
@@ -93,6 +103,17 @@ public class GatewayService {
         validateName(name);
         gateway.rename(name, clock.instant());
         return mapper.toView(gateway);
+    }
+
+    /** Проверяем только формат выдаваемого пароля и его BCrypt-хэш. */
+    @Transactional(readOnly = true)
+    public boolean authenticateMqtt(String externalId, String password) {
+        if (password == null || password.length() != 43) {
+            return false;
+        }
+        return gateways.findByExternalId(externalId)
+                .map(gateway -> passwords.matches(password, gateway.getMqttPasswordHash()))
+                .orElse(false);
     }
 
     private Gateway owned(UUID ownerId, UUID gatewayId) {

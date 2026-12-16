@@ -17,8 +17,11 @@ import org.springframework.context.MessageSourceResolvable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -55,7 +58,9 @@ public class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
         }
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, ex.getMessage());
         problem.setType(URI.create(ex.getProblemType()));
-        return ResponseEntity.status(status).body(withTraceId(problem));
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(withTraceId(problem));
     }
 
     /** {@code @Valid @RequestBody}: ошибки полей и ошибки уровня объекта. */
@@ -97,7 +102,7 @@ public class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Object> handleUnexpected(Exception ex, HttpServletRequest request) throws Exception {
-        if (ex.getClass().getName().startsWith("org.springframework.security.")) {
+        if (ex instanceof AuthenticationException || ex instanceof AccessDeniedException) {
             throw ex;
         }
         log.error("unexpected error on {} {}", request.getMethod(), request.getRequestURI(), ex);

@@ -29,6 +29,9 @@ public final class RoutingKeys {
 
     public static final String ALERT_UPDATED = "alert.updated";
 
+    public static final String DEVICE_UPDATED = "device.updated";
+    public static final String GATEWAY_STATUS = "gateway.status";
+
     /** Ключ для публикации валидного сообщения в {@code senso.validated}. */
     public static String forType(MessageType type) {
         return switch (type) {

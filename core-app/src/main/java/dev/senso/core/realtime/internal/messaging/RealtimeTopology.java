@@ -7,8 +7,11 @@ import org.springframework.amqp.core.Base64UrlNamingStrategy;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.Declarables;
 import org.springframework.amqp.core.FanoutExchange;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.TopicExchange;
+import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,6 +23,24 @@ public class RealtimeTopology {
 
     public static final String NOTIFICATIONS_QUEUE_BEAN = "realtimeNotificationsQueue";
     public static final String LIVE_QUEUE_BEAN = "realtimeLiveQueue";
+
+    static final String RAW_CONVERTER = "realtimeRawConverter";
+
+    /** Оба листенера читают JSON сами. Типы Java из заголовков издателя не загружаем. */
+    @Bean(name = RAW_CONVERTER, defaultCandidate = false)
+    MessageConverter realtimeRawConverter() {
+        return new MessageConverter() {
+            @Override
+            public Object fromMessage(Message message) {
+                return message.getBody();
+            }
+
+            @Override
+            public Message toMessage(Object object, MessageProperties properties) {
+                throw new UnsupportedOperationException("Receive only");
+            }
+        };
+    }
 
     @Bean(NOTIFICATIONS_QUEUE_BEAN)
     Queue realtimeNotificationsQueue() {

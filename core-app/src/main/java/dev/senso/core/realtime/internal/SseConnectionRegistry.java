@@ -4,7 +4,6 @@ import dev.senso.core.realtime.internal.messaging.LiveBindings;
 import dev.senso.core.shared.role.ApiRole;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
-import jakarta.annotation.PreDestroy;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -15,6 +14,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /** Все открытые соединения этого инстанса (только в памяти). */
@@ -30,6 +31,7 @@ public class SseConnectionRegistry {
 
     private final LiveBindings liveBindings;
     private final Object lock = new Object();
+    private boolean stopping;
 
     public SseConnectionRegistry(LiveBindings liveBindings, MeterRegistry meterRegistry) {
         this.liveBindings = liveBindings;
@@ -41,6 +43,10 @@ public class SseConnectionRegistry {
     /** Добавляет соединение и привязки для новых устройств. */
     public void register(SseConnection connection) {
         synchronized (lock) {
+            if (stopping) {
+                connection.close();
+                return;
+            }
             List<UUID> newlyBound = new ArrayList<>();
             try {
                 for (UUID deviceId : connection.deviceIds()) {
@@ -122,9 +128,12 @@ public class SseConnectionRegistry {
         return Set.copyOf(deviceSubscribers.keySet());
     }
 
-    /** Закрывает все потоки при остановке. */
-    @PreDestroy
+    /** Завершаем потоки до ожидания активных HTTP-запросов Tomcat. */
+    @EventListener(ContextClosedEvent.class)
     void closeAll() {
+        synchronized (lock) {
+            stopping = true;
+        }
         for (SseConnection connection : all()) {
             connection.close();
             unregister(connection.id());

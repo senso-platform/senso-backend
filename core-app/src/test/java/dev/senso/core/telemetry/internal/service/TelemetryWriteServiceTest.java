@@ -10,10 +10,14 @@ import static org.mockito.Mockito.when;
 import dev.senso.contracts.internal.ValidatedMessageV1;
 import dev.senso.contracts.mqtt.Envelope;
 import dev.senso.contracts.mqtt.MessageType;
-import dev.senso.core.telemetry.internal.domain.DeviceResolver;
-import dev.senso.core.telemetry.internal.domain.ResolvedDevice;
+import dev.senso.core.devices.api.Connectivity;
+import dev.senso.core.devices.api.DeviceQueries;
+import dev.senso.core.devices.api.DeviceStatus;
+import dev.senso.core.devices.api.DeviceView;
+import dev.senso.core.telemetry.internal.messaging.LiveValuesPublisher;
 import dev.senso.core.telemetry.internal.persistence.Measurement;
 import dev.senso.core.telemetry.internal.persistence.MeasurementWriter;
+import dev.senso.core.telemetry.internal.persistence.MeasurementWriter.BatchResult;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Instant;
 import java.util.List;
@@ -33,20 +37,23 @@ class TelemetryWriteServiceTest {
     private static final UUID FRIDGE = UUID.fromString("0195f3c2-0000-7000-8000-000000000001");
     private static final UUID HALL = UUID.fromString("0195f3c2-0000-7000-8000-000000000002");
 
-    private final DeviceResolver resolver = mock(DeviceResolver.class);
+    private final DeviceQueries devices = mock(DeviceQueries.class);
     private final MeasurementWriter writer = mock(MeasurementWriter.class);
+    private final LiveValuesPublisher live = mock(LiveValuesPublisher.class);
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
-    private final TelemetryWriteService service =
-            new TelemetryWriteService(resolver, writer, JsonMapper.builder().build(), meters);
+    private final TelemetryWriteService service = new TelemetryWriteService(
+            devices, writer, live, JsonMapper.builder().build(), meters);
 
     @Test
     @SuppressWarnings("unchecked")
     void writesOneRowPerMetricOfActiveDevices() {
-        when(resolver.resolve(GATEWAY, "sensor-fridge-01")).thenReturn(Optional.of(new ResolvedDevice(FRIDGE, true)));
-        when(resolver.resolve(GATEWAY, "sensor-hall-02")).thenReturn(Optional.of(new ResolvedDevice(HALL, true)));
-        when(writer.write(any(), eq(RECEIVED_AT))).thenReturn(OptionalInt.of(4));
+        when(devices.resolveAnyStatus(GATEWAY, "sensor-fridge-01")).thenReturn(device(FRIDGE, DeviceStatus.ACTIVE));
+        when(devices.resolveAnyStatus(GATEWAY, "sensor-hall-02")).thenReturn(device(HALL, DeviceStatus.ACTIVE));
+        when(writer.write(any(), eq(RECEIVED_AT)))
+                .thenAnswer(call -> new BatchResult(OptionalInt.of(4), call.getArgument(0)));
 
-        TelemetryWriteService.WriteResult result = service.write(message());
+        var message = message();
+        TelemetryWriteService.WriteResult result = service.write(message, "trace");
 
         ArgumentCaptor<List<Measurement>> rows = ArgumentCaptor.forClass(List.class);
         verify(writer).write(rows.capture(), eq(RECEIVED_AT));
@@ -56,6 +63,7 @@ class TelemetryWriteServiceTest {
                         new Measurement(TS, FRIDGE, "humidity", 41.0),
                         new Measurement(TS, HALL, "temperature", 21.7),
                         new Measurement(TS, HALL, "co2_ppm", 640.0));
+        verify(live).publishAfterCommit(GATEWAY, message.envelope().messageId(), "trace", rows.getValue());
         assertThat(result.rows()).isEqualTo(4);
         assertThat(meters.get(TelemetryWriteService.WRITTEN).counter().count()).isEqualTo(4);
         assertThat(meters.get(TelemetryWriteService.WRITE_TIMER).timer().count())
@@ -65,11 +73,11 @@ class TelemetryWriteServiceTest {
     @Test
     @SuppressWarnings("unchecked")
     void dropsValuesOfUnknownAndInactiveDevices() {
-        when(resolver.resolve(GATEWAY, "sensor-fridge-01")).thenReturn(Optional.empty());
-        when(resolver.resolve(GATEWAY, "sensor-hall-02")).thenReturn(Optional.of(new ResolvedDevice(HALL, false)));
-        when(writer.write(any(), any())).thenReturn(OptionalInt.of(0));
+        when(devices.resolveAnyStatus(GATEWAY, "sensor-fridge-01")).thenReturn(Optional.empty());
+        when(devices.resolveAnyStatus(GATEWAY, "sensor-hall-02")).thenReturn(device(HALL, DeviceStatus.PENDING));
+        when(writer.write(any(), any())).thenReturn(new BatchResult(OptionalInt.of(0), List.of()));
 
-        TelemetryWriteService.WriteResult result = service.write(message());
+        TelemetryWriteService.WriteResult result = service.write(message(), null);
 
         ArgumentCaptor<List<Measurement>> rows = ArgumentCaptor.forClass(List.class);
         verify(writer).write(rows.capture(), any());
@@ -82,20 +90,22 @@ class TelemetryWriteServiceTest {
 
     @Test
     void duplicatesAreNotCountedAsWritten() {
-        when(resolver.resolve(any(), any())).thenReturn(Optional.of(new ResolvedDevice(FRIDGE, true)));
-        when(writer.write(any(), any())).thenReturn(OptionalInt.of(0));
+        when(devices.resolveAnyStatus(any(), any())).thenReturn(device(FRIDGE, DeviceStatus.ACTIVE));
+        when(writer.write(any(), any())).thenReturn(new BatchResult(OptionalInt.of(0), List.of()));
 
-        service.write(message());
+        var message = message();
+        service.write(message, null);
 
         assertThat(meters.get(TelemetryWriteService.WRITTEN).counter().count()).isZero();
+        verify(live).publishAfterCommit(GATEWAY, message.envelope().messageId(), null, List.of());
     }
 
     @Test
     void unknownInsertCountDoesNotFakeTheMetric() {
-        when(resolver.resolve(any(), any())).thenReturn(Optional.of(new ResolvedDevice(FRIDGE, true)));
-        when(writer.write(any(), any())).thenReturn(OptionalInt.empty());
+        when(devices.resolveAnyStatus(any(), any())).thenReturn(device(FRIDGE, DeviceStatus.ACTIVE));
+        when(writer.write(any(), any())).thenReturn(new BatchResult(OptionalInt.empty(), List.of()));
 
-        TelemetryWriteService.WriteResult result = service.write(message());
+        TelemetryWriteService.WriteResult result = service.write(message(), null);
 
         assertThat(result.inserted()).isEmpty();
         assertThat(meters.get(TelemetryWriteService.WRITTEN).counter().count()).isZero();
@@ -106,6 +116,23 @@ class TelemetryWriteServiceTest {
                 .tag("reason", reason)
                 .counter()
                 .count();
+    }
+
+    private static Optional<DeviceView> device(UUID id, DeviceStatus status) {
+        return Optional.of(new DeviceView(
+                id,
+                id,
+                "sensor",
+                null,
+                "TEMPERATURE",
+                status,
+                List.of(),
+                Map.of(),
+                Connectivity.UNKNOWN,
+                null,
+                null,
+                null,
+                TS));
     }
 
     /** Как его отдаёт конвертер: payload — Map, а не record (ValidatedMessageV1.envelope.payload — Object). */

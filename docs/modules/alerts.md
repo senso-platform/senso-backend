@@ -60,16 +60,15 @@ platform UUID: fingerprint не меняется, если устройство 
 - Смена статуса пишет историю и публикует `AlertStateChangedV1` (`alert.updated`) через outbox.
 - Команды блокируют строку алерта (`PESSIMISTIC_WRITE`), чтобы два инстанса не переписали аудит.
 
-REST-эндпоинты `GET /alerts`, `GET /alerts/{id}`, `POST /alerts/{id}:acknowledge|resolve`, `GET /alerts/summary`
-пока не добавлены: их нет в `contracts/openapi/senso-api.v1.yaml`, а в проекте ещё отсутствуют security
-filter chain и реализация `CurrentUserId`. Публичный сервисный API уже готов для тонкого контроллера.
-Следующий PR: согласовать контракт в `senso-contracts`, затем добавить `@ApiRole`-контроллер и негативные
-HTTP-тесты на владение.
+`AlertsController` реализует сгенерированный `AlertsApi`. Авторизация по JWT даёт доступ к
+`GET /alerts`, `GET /alerts/{id}`, `GET /alerts/{id}/history`, `GET /alerts/summary`,
+`POST /alerts/{id}:acknowledge` и `POST /alerts/{id}:resolve`. История возвращает фактические
+переходы от открытия до закрытия. Повторные обнаружения учитываются в `occurrences`.
 
 ## Публичный API
 
 `AlertQueries` — `AlertView find(ownerId, alertId)`, `CursorPage<AlertView> list(ownerId, AlertFilter, params)`,
-`AlertSummary summary(ownerId)`.
+`List<AlertTransition> history(ownerId, alertId)`, `AlertSummary summary(ownerId)`.
 
 `AlertCommands` — `acknowledge(ownerId, alertId)`, `resolve(ownerId, alertId)`.
 
@@ -84,7 +83,7 @@ HTTP-тесты на владение.
 - `alerts_ingest_total{result=created|updated|duplicate}` — обработка входящих событий.
 - `alerts_state_changed_total{status=acknowledged|resolved}` — переходы жизненного цикла.
 - `alerts_open` — gauge по БД (незакрытые алерты).
-- MDC: `gatewayId`, `messageId`, `deviceId`, `userId` (и `alertId` для команд). Текст алерта и MQTT-пароли
+- MDC: `traceId` из корректного traceparent, `gatewayId`, `messageId`, `deviceId`, `userId` (и `alertId` для команд). Текст алерта и MQTT-пароли
   не логируются.
 
 ## Проверки

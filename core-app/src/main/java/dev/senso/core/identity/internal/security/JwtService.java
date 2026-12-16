@@ -5,12 +5,11 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.proc.SecurityContext;
 import dev.senso.core.identity.internal.domain.User;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.Base64;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
@@ -20,18 +19,21 @@ import org.springframework.stereotype.Service;
 @Service
 public class JwtService {
 
+    static final Duration ACCESS_TOKEN_TTL = Duration.ofMinutes(15);
+
     private final JwtEncoder jwtEncoder;
     private final Clock clock;
+    private final JwsHeader header;
 
     public JwtService(JwtKeyProvider keyProvider, Clock clock) {
 
-        RSAKey rsaKey = new RSAKey.Builder(keyProvider.getPublicKey())
-                .privateKey(keyProvider.getPrivateKey())
-                .keyID(createKeyId(keyProvider))
-                .build();
+        RSAKey rsaKey =
+                keyProvider.jwkBuilder().privateKey(keyProvider.getPrivateKey()).build();
 
         this.jwtEncoder = new NimbusJwtEncoder(new ImmutableJWKSet<SecurityContext>(new JWKSet(rsaKey)));
-
+        this.header = JwsHeader.with(SignatureAlgorithm.RS256)
+                .keyId(keyProvider.getKeyId())
+                .build();
         this.clock = clock;
     }
 
@@ -42,23 +44,10 @@ public class JwtService {
         JwtClaimsSet claims = JwtClaimsSet.builder()
                 .subject(user.getId().toString())
                 .issuedAt(now)
-                .expiresAt(now.plus(15, ChronoUnit.MINUTES))
-                .claim("roles", user.getRoles())
+                .expiresAt(now.plus(ACCESS_TOKEN_TTL))
+                .claim("roles", user.getRoles().stream().map(Enum::name).toList())
                 .build();
 
-        return jwtEncoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
-    }
-
-    private static String createKeyId(JwtKeyProvider keyProvider) {
-        try {
-            byte[] publicKeyBytes = keyProvider.getPublicKey().getEncoded();
-
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(publicKeyBytes);
-
-            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);
-
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("Failed to calculate JWT key ID", e);
-        }
+        return jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
     }
 }

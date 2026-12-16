@@ -2,6 +2,12 @@ package dev.senso.core.devices;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import dev.senso.contracts.mqtt.payload.DeviceDiscoveredPayload;
 import dev.senso.contracts.mqtt.payload.DeviceInventoryPayload;
@@ -14,6 +20,7 @@ import dev.senso.core.devices.api.DeviceView;
 import dev.senso.core.devices.api.GatewayState;
 import dev.senso.core.devices.api.GatewayView;
 import dev.senso.core.devices.internal.service.DeviceDiscoveryService;
+import dev.senso.core.devices.internal.service.DeviceFilters;
 import dev.senso.core.devices.internal.service.DeviceService;
 import dev.senso.core.devices.internal.service.GatewayService;
 import dev.senso.core.devices.internal.service.RegisteredGateway;
@@ -34,15 +41,22 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.modulith.test.ApplicationModuleTest;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 @ActiveProfiles("api")
 @ApplicationModuleTest(
         mode = ApplicationModuleTest.BootstrapMode.DIRECT_DEPENDENCIES,
-        webEnvironment = SpringBootTest.WebEnvironment.NONE)
+        webEnvironment = SpringBootTest.WebEnvironment.MOCK)
 class DevicesIT extends IntegrationTestBase {
 
     private static final Instant OBSERVED = Instant.parse("2026-11-05T10:00:00Z");
@@ -61,6 +75,9 @@ class DevicesIT extends IntegrationTestBase {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    WebApplicationContext web;
 
     private UUID owner;
     private UUID stranger;
@@ -86,6 +103,110 @@ class DevicesIT extends IntegrationTestBase {
         assertThat(created.toString()).doesNotContain(created.mqttPassword());
         assertThat(gateways.find(owner, gateway.id())).isEqualTo(gateway);
         assertThatThrownBy(() -> gateways.create(Ids.newId(), "missing owner")).isInstanceOf(NotFoundException.class);
+    }
+
+    @Test
+    void gatewayRegistrationReturnsSecretOnceAndReadsNeverExposeIt() throws Exception {
+        UUID key = Ids.newId();
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(web).build();
+        authenticateAs(owner);
+        try {
+            var created = mvc.perform(post("/api/v1/gateways")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .header("Idempotency-Key", key)
+                            .content("""
+                                    {"name":"laboratory"}
+                                    """))
+                    .andExpect(status().isCreated())
+                    .andExpect(header().string("Cache-Control", "no-store"))
+                    .andExpect(jsonPath("$.mqttPassword").isNotEmpty())
+                    .andExpect(jsonPath("$.gateway.name").value("laboratory"))
+                    .andReturn();
+            mvc.perform(get(created.getResponse().getHeader("Location")))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.mqttPassword").doesNotExist())
+                    .andExpect(jsonPath("$.mqttPasswordHash").doesNotExist());
+            mvc.perform(post("/api/v1/gateways")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .header("Idempotency-Key", key)
+                            .content("""
+                                    {"name":"laboratory"}
+                                    """))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.mqttPassword").doesNotExist());
+            mvc.perform(get("/api/v1/gateways"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items.length()").value(1))
+                    .andExpect(jsonPath("$.items[0].mqttPassword").doesNotExist());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void foreignGatewayAndDeviceAreHiddenThroughEveryRegistryRoute() throws Exception {
+        GatewayView gateway = gateway();
+        discovery.discover(gateway.externalId(), Ids.newId(), OBSERVED, sensor("sensor-1"));
+        UUID deviceId = onlyDevice(gateway).id();
+        MockMvc mvc = MockMvcBuilders.webAppContextSetup(web).build();
+        authenticateAs(stranger);
+        try {
+            mvc.perform(get("/api/v1/gateways"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items").isEmpty());
+            mvc.perform(get("/api/v1/gateways/{id}", gateway.id()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.detail").value("Gateway not found"));
+            mvc.perform(patch("/api/v1/gateways/{id}", gateway.id())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"name":"stolen"}
+                                    """))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.detail").value("Gateway not found"));
+            mvc.perform(get("/api/v1/devices"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.items").isEmpty());
+            mvc.perform(get("/api/v1/devices").param("gatewayId", gateway.id().toString()))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.detail").value("Gateway not found"));
+            mvc.perform(get("/api/v1/devices/{id}", deviceId))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.detail").value("Device not found"));
+            mvc.perform(patch("/api/v1/devices/{id}", deviceId)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("""
+                                    {"name":"stolen"}
+                                    """))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.detail").value("Device not found"));
+            for (String action : List.of("approve", "reject", "disable", "enable")) {
+                mvc.perform(post("/api/v1/devices/{id}:" + action, deviceId))
+                        .andExpect(status().isNotFound())
+                        .andExpect(jsonPath("$.detail").value("Device not found"));
+            }
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        assertThat(devices.find(owner, deviceId).status()).isEqualTo(DeviceStatus.PENDING);
+    }
+
+    @Test
+    void deviceFiltersApplyBeforePaginationAndSearchTreatsWildcardsLiterally() {
+        GatewayView gateway = gateway();
+        discovery.discover(gateway.externalId(), Ids.newId(), OBSERVED, sensor("sensor-1"));
+        UUID matched = onlyDevice(gateway).id();
+        devices.rename(owner, matched, "Лаборатория_1");
+        devices.approve(owner, matched);
+        discovery.discover(gateway.externalId(), Ids.newId(), OBSERVED, sensor("sensor-2"));
+        var filters = new DeviceFilters(
+                gateway.id(), DeviceStatus.ACTIVE, Connectivity.ONLINE, "TEMPERATURE", "лаборатория_");
+        var result = devices.listFiltered(owner, filters, new PageRequestParams(1, null));
+        assertThat(result.items()).extracting(DeviceView::id).containsExactly(matched);
+        assertThat(result.nextCursor()).isNull();
+        assertThat(devices.listFiltered(owner, new DeviceFilters(null, null, null, null, "sensor-%"), page())
+                        .items())
+                .isEmpty();
     }
 
     @Test
@@ -173,13 +294,17 @@ class DevicesIT extends IntegrationTestBase {
     @Test
     void lastWillIsAppliedOnlyToCurrentBootAndIsNotOrderedByItsStaticSentAt() {
         GatewayView gateway = gateway();
-        discovery.updateGatewayStatus(gateway.externalId(), "boot-0001", OBSERVED, status("ONLINE"));
-        discovery.updateGatewayStatus(gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(3), status("DEGRADED"));
-        discovery.updateGatewayStatus(gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(2), status("ONLINE"));
-        discovery.updateGatewayStatus(gateway.externalId(), "boot-0001", OBSERVED, status("OFFLINE"));
+        discovery.updateGatewayStatus(gateway.externalId(), "boot-0001", OBSERVED, gatewayStatus("ONLINE"));
+        discovery.updateGatewayStatus(
+                gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(3), gatewayStatus("DEGRADED"));
+        discovery.updateGatewayStatus(
+                gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(2), gatewayStatus("ONLINE"));
+        discovery.updateGatewayStatus(gateway.externalId(), "boot-0001", OBSERVED, gatewayStatus("OFFLINE"));
         assertThat(gateways.find(owner, gateway.id()).state()).isEqualTo(GatewayState.DEGRADED);
-        discovery.updateGatewayStatus(gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(1), status("OFFLINE"));
-        discovery.updateGatewayStatus(gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(1), status("OFFLINE"));
+        discovery.updateGatewayStatus(
+                gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(1), gatewayStatus("OFFLINE"));
+        discovery.updateGatewayStatus(
+                gateway.externalId(), "boot-0002", OBSERVED.plusSeconds(1), gatewayStatus("OFFLINE"));
         assertThat(gateways.find(owner, gateway.id()).state()).isEqualTo(GatewayState.OFFLINE);
     }
 
@@ -279,6 +404,14 @@ class DevicesIT extends IntegrationTestBase {
         return id;
     }
 
+    private static void authenticateAs(UUID ownerId) {
+        var jwt = Jwt.withTokenValue("test")
+                .header("alg", "RS256")
+                .subject(ownerId.toString())
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt, List.of()));
+    }
+
     private GatewayView gateway() {
         return gateways.create(owner, "lab").gateway();
     }
@@ -301,7 +434,7 @@ class DevicesIT extends IntegrationTestBase {
                 Map.of("label", "<sensor>"));
     }
 
-    private GatewayStatusPayload status(String state) {
+    private GatewayStatusPayload gatewayStatus(String state) {
         return new GatewayStatusPayload(state, "1.0", null, null, null);
     }
 }

@@ -47,7 +47,7 @@ class RealtimeStreamServiceTest {
 
     @Test
     void streamWithOwnDeviceIsRegisteredAndSubscribed() {
-        service.open(OWNER, List.of(ownDevice, ownDevice));
+        service.open(OWNER, List.of(ownDevice, ownDevice), NOW.plusSeconds(3600));
 
         assertThat(registry.connectionsOfUser(OWNER)).singleElement().satisfies(connection -> {
             assertThat(connection.deviceIds()).containsExactly(ownDevice);
@@ -58,10 +58,22 @@ class RealtimeStreamServiceTest {
     }
 
     @Test
+    void streamCannotOutliveToken() {
+        service.open(OWNER, List.of(), NOW.plusSeconds(3));
+        assertThat(registry.connectionsOfUser(OWNER))
+                .singleElement()
+                .satisfies(connection -> assertThat(connection.closesAt()).isEqualTo(NOW.plusSeconds(3)));
+        assertThatThrownBy(() -> service.open(STRANGER, List.of(), NOW))
+                .isInstanceOf(dev.senso.kernel.error.UnauthorizedException.class);
+        assertThat(registry.connectionsOfUser(STRANGER)).isEmpty();
+    }
+
+    @Test
     void foreignDeviceLooksMissingAndNoStreamIsOpened() {
         when(devices.find(STRANGER, ownDevice)).thenThrow(new NotFoundException("Device not found"));
 
-        OwnershipTestSupport.assertHiddenFromStranger(() -> service.open(STRANGER, List.of(ownDevice)));
+        OwnershipTestSupport.assertHiddenFromStranger(
+                () -> service.open(STRANGER, List.of(ownDevice), NOW.plusSeconds(3600)));
 
         assertThat(registry.size()).isZero();
         verify(bindings, never()).bind(any());
@@ -72,7 +84,7 @@ class RealtimeStreamServiceTest {
         UUID foreign = Ids.newId();
         when(devices.find(OWNER, foreign)).thenThrow(new NotFoundException("Device not found"));
 
-        assertThatThrownBy(() -> service.open(OWNER, List.of(ownDevice, foreign)))
+        assertThatThrownBy(() -> service.open(OWNER, List.of(ownDevice, foreign), NOW.plusSeconds(3600)))
                 .isInstanceOf(NotFoundException.class);
 
         assertThat(registry.size()).isZero();
@@ -86,14 +98,15 @@ class RealtimeStreamServiceTest {
             four.add(Ids.newId());
         }
 
-        assertThatThrownBy(() -> service.open(OWNER, four)).isInstanceOf(ValidationException.class);
+        assertThatThrownBy(() -> service.open(OWNER, four, NOW.plusSeconds(3600)))
+                .isInstanceOf(ValidationException.class);
 
         verify(devices, never()).find(any(), any());
     }
 
     @Test
     void streamWithoutDevicesNeedsNoBinding() {
-        service.open(OWNER, List.of());
+        service.open(OWNER, List.of(), NOW.plusSeconds(3600));
 
         assertThat(registry.connectionsOfUser(OWNER))
                 .singleElement()
@@ -103,13 +116,13 @@ class RealtimeStreamServiceTest {
 
     @Test
     void connectionLimitPerUserIs429AndDoesNotAffectOtherUsers() {
-        service.open(OWNER, List.of());
-        service.open(OWNER, List.of());
+        service.open(OWNER, List.of(), NOW.plusSeconds(3600));
+        service.open(OWNER, List.of(), NOW.plusSeconds(3600));
 
-        assertThatThrownBy(() -> service.open(OWNER, List.of()))
+        assertThatThrownBy(() -> service.open(OWNER, List.of(), NOW.plusSeconds(3600)))
                 .isInstanceOfSatisfying(
                         SensoException.class, e -> assertThat(e.getStatus()).isEqualTo(429));
-        service.open(STRANGER, List.of());
+        service.open(STRANGER, List.of(), NOW.plusSeconds(3600));
 
         assertThat(registry.connectionsOfUser(OWNER)).hasSize(2);
         assertThat(registry.connectionsOfUser(STRANGER)).hasSize(1);
