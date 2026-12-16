@@ -66,12 +66,10 @@ pub() {
 pub telemetry /ex/valid/telemetry.json
 ```
 
-Телеметрию забирает `core` (`q.telemetry.writer`, роль `worker` или `local`); у `status` и `events` получателей
-пока нет — такие сообщения уходят в `q.dlq.failed` после 4 попыток. Записанную телеметрию видно через debug-эндпоинт
-`core` в профиле `local`: `curl http://localhost:8080/api/v1/debug/devices/gw-emulator-01/sensor-fridge-01/latest`.
-Чтобы увидеть их в `senso.validated`, на время проверки создай приёмник: RabbitMQ UI → Queues → Add queue
-`q.check.validated` (type quorum, durable) → Bindings: from exchange `senso.validated`, routing key `#`.
-После проверки удали очередь.
+Эта команда проверяет приём на стороне Ingest. Для записи измерений Core нужен зарегистрированный
+шлюз и устройство в состоянии ACTIVE. У статического `gw-emulator-01` нет автоматической привязки
+к владельцу. Вместо временной очереди и debug URL используйте
+[сквозной сценарий MVP](../docs/dev/FRONTEND-MVP.md). Штатные очереди обслуживают все пять типов сообщений.
 
 | Команда | Ожидаемый результат (`x-reject-reason` в `q.dlq.invalid`) |
 | --- | --- |

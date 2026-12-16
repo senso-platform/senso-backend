@@ -4,28 +4,45 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import dev.senso.contracts.internal.ValidatedMessageV1;
 import dev.senso.contracts.messaging.Exchanges;
+import dev.senso.contracts.messaging.Headers;
 import dev.senso.contracts.messaging.RoutingKeys;
 import dev.senso.contracts.mqtt.Envelope;
+import dev.senso.contracts.mqtt.payload.DeviceDiscoveredPayload;
+import dev.senso.contracts.mqtt.payload.TelemetryPayload;
 import dev.senso.core.IntegrationTestBase;
-import dev.senso.core.telemetry.internal.domain.DeviceResolver;
+import dev.senso.core.devices.api.DeviceQueries;
+import dev.senso.core.devices.internal.service.DeviceDiscoveryService;
+import dev.senso.core.devices.internal.service.DeviceService;
+import dev.senso.core.devices.internal.service.GatewayService;
+import dev.senso.core.support.OwnershipTestSupport;
 import dev.senso.core.telemetry.internal.persistence.Measurement;
 import dev.senso.core.telemetry.internal.persistence.MeasurementWriter;
+import dev.senso.core.telemetry.internal.service.TelemetryQueryService;
 import dev.senso.kernel.id.Ids;
+import dev.senso.openapi.model.LoginResponse;
+import dev.senso.openapi.model.MeasurementDto;
+import dev.senso.openapi.model.TelemetryHistoryDto;
+import dev.senso.openapi.model.UserDto;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -41,9 +58,7 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Запись телеметрии из {@code senso.validated} в {@code telemetry.measurements} (SCRUM-110, задача 7 плана S2)
- * и debug-эндпоинт последних значений (задача 8). Профиль {@code local}: в одном процессе и листенер (worker), и
- * контроллер (api). Каждый тест пишет от своего {@code gatewayId}, поэтому строки тестов не пересекаются.
+ * Телеметрия от валидированного пакета до БД, HTTP и SSE. В профиле {@code local} работают обе роли.
  *
  * <p>{@code @DirtiesContext}: контекст с AMQP-листенером не оставляем в кэше — иначе он забирал бы сообщения
  * других тестов из общей очереди {@code q.telemetry.writer}.
@@ -60,11 +75,10 @@ class TelemetryWriteIT extends IntegrationTestBase {
 
     private static final Path EXAMPLE = Path.of("..", "contracts", "mqtt", "examples", "valid", "telemetry.json");
     private static final Duration WAIT = Duration.ofSeconds(15);
-
-    /** Сэмплы примера: два устройства по две метрики. */
-    private static final Map<String, Map<String, Double>> EXPECTED = Map.of(
-            "sensor-fridge-01", Map.of("temperature", 4.2, "humidity", 41.0),
-            "sensor-hall-02", Map.of("temperature", 21.7, "co2_ppm", 640.0));
+    private static final String FRIDGE = "sensor-fridge-01";
+    private static final String HALL = "sensor-hall-02";
+    private static final String HISTORY =
+            "/devices/{id}/measurements?metric=temperature&from={from}&to={to}&resolution={resolution}";
 
     @MockitoSpyBean
     MeasurementWriter writer;
@@ -76,21 +90,46 @@ class TelemetryWriteIT extends IntegrationTestBase {
     JdbcTemplate jdbc;
 
     @Autowired
-    DeviceResolver deviceResolver;
+    GatewayService gateways;
+
+    @Autowired
+    DeviceDiscoveryService discovery;
+
+    @Autowired
+    DeviceService catalog;
+
+    @Autowired
+    DeviceQueries devices;
+
+    @Autowired
+    TelemetryQueryService queries;
 
     @Autowired
     JsonMapper jsonMapper;
+
+    @Autowired
+    Clock clock;
 
     @LocalServerPort
     int port;
 
     private String gatewayId;
-    private Set<UUID> deviceIds;
+    private UUID fridgeId;
+    private UUID hallId;
+    private Instant ts;
+    private UserSession owner;
+    private RestClient http;
 
     @BeforeEach
     void uniqueGateway() {
-        gatewayId = "gw-it-" + Ids.newId().toString().substring(0, 8);
-        deviceIds = Set.of(device("sensor-fridge-01"), device("sensor-hall-02"));
+        http = RestClient.create("http://localhost:" + port + "/api/v1");
+        owner = registerUser();
+        gatewayId = gateways.create(owner.id(), "Telemetry test").gateway().externalId();
+        ts = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        fridgeId = discover(FRIDGE);
+        hallId = discover(HALL);
+        catalog.approve(owner.id(), fridgeId);
+        catalog.approve(owner.id(), hallId);
     }
 
     @Test
@@ -98,10 +137,9 @@ class TelemetryWriteIT extends IntegrationTestBase {
         publish(message());
 
         await().atMost(WAIT).untilAsserted(() -> assertThat(rowCount()).isEqualTo(4));
-        assertThat(metricValues(jdbc.queryForList(
-                        "SELECT metric, value FROM telemetry.measurements WHERE device_id = ?",
-                        device("sensor-fridge-01"))))
-                .isEqualTo(EXPECTED.get("sensor-fridge-01"));
+        assertThat(jdbc.queryForList(
+                        "SELECT metric FROM telemetry.measurements WHERE device_id = ?", String.class, fridgeId))
+                .containsExactlyInAnyOrder("temperature", "humidity");
     }
 
     @Test
@@ -118,7 +156,10 @@ class TelemetryWriteIT extends IntegrationTestBase {
 
     @Test
     void failedWriteIsRetriedAndStoredExactlyOnce() {
-        doThrow(new TransientDataAccessResourceException("simulated database failure"))
+        doAnswer(invocation -> {
+                    invocation.callRealMethod();
+                    throw new TransientDataAccessResourceException("simulated database failure");
+                })
                 .doCallRealMethod()
                 .when(writer)
                 .write(argThat(this::ownRows), any());
@@ -130,73 +171,167 @@ class TelemetryWriteIT extends IntegrationTestBase {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    void debugEndpointShowsLatestValuesUnderApiPrefix() {
+    void latestAndHistoryUsePlatformDeviceAndEnforceOwnership() {
         publish(message());
         await().atMost(WAIT).untilAsserted(() -> assertThat(rowCount()).isEqualTo(4));
 
-        List<Map<String, Object>> latest = RestClient.create()
-                .get()
-                .uri(
-                        "http://localhost:%d/api/v1/debug/devices/{gw}/{device}/latest".formatted(port),
-                        gatewayId,
-                        "sensor-hall-02")
+        MeasurementDto[] latest = http.get()
+                .uri("/devices/{id}/latest", hallId)
+                .headers(headers -> headers.setBearerAuth(owner.token()))
                 .retrieve()
-                .body(List.class);
+                .body(MeasurementDto[].class);
+        assertThat(latest)
+                .allSatisfy(row -> assertThat(row.getDeviceId()).isEqualTo(hallId))
+                .extracting(MeasurementDto::getMetric)
+                .containsExactly("co2_ppm", "temperature");
 
-        assertThat(metricValues(latest)).isEqualTo(EXPECTED.get("sensor-hall-02"));
-        assertThat(latest).allSatisfy(m -> assertThat(m.get("deviceId")).isEqualTo("sensor-hall-02"));
+        var history = history(ts, ts.plusSeconds(1), "raw");
+        assertThat(history.getResolution()).isEqualTo("raw");
+        assertThat(history.getPoints()).singleElement().satisfies(point -> {
+            assertThat(point.getTs().toInstant()).isEqualTo(ts);
+            assertThat(point.getValue()).isEqualTo(21.7);
+        });
+        assertThat(history(ts.minusSeconds(1), ts, "raw").getPoints()).isEmpty();
+        assertThat(history(ts.plusNanos(1), ts.plusSeconds(1), "raw").getPoints())
+                .isEmpty();
+        assertThat(history(ts, ts.plusNanos(1), "raw").getPoints()).hasSize(1);
 
-        int unknown = RestClient.create()
-                .get()
-                .uri(
-                        "http://localhost:%d/api/v1/debug/devices/{gw}/{device}/latest".formatted(port),
-                        gatewayId,
-                        "sensor-unknown")
+        Instant hour = ts.truncatedTo(ChronoUnit.HOURS);
+        var hourly = history(hour, hour.plusSeconds(3600), "1h");
+        assertThat(hourly.getResolution()).isEqualTo("1h");
+        assertThat(hourly.getPoints()).singleElement().satisfies(point -> {
+            assertThat(point.getTs().toInstant()).isEqualTo(hour);
+            assertThat(point.getValue()).isEqualTo(21.7);
+            assertThat(point.getMin()).isEqualTo(21.7);
+            assertThat(point.getMax()).isEqualTo(21.7);
+            assertThat(point.getSamples()).isEqualTo(1L);
+        });
+        assertThat(history(hour.minusSeconds(6 * 3600), hour.plusSeconds(3600), "raw")
+                        .getResolution())
+                .isEqualTo("1m");
+
+        UserSession stranger = registerUser();
+        OwnershipTestSupport.assertHiddenFromStranger(() -> queries.latest(stranger.id(), hallId));
+        OwnershipTestSupport.assertHiddenFromStranger(
+                () -> queries.history(stranger.id(), hallId, "temperature", ts, ts.plusSeconds(1), "raw"));
+        int latestStatus = http.get()
+                .uri("/devices/{id}/latest", hallId)
+                .headers(headers -> headers.setBearerAuth(stranger.token()))
                 .exchange((request, response) -> response.getStatusCode().value());
-        assertThat(unknown).isEqualTo(404);
+        int historyStatus = http.get()
+                .uri(HISTORY, hallId, ts, ts.plusSeconds(1), "raw")
+                .headers(headers -> headers.setBearerAuth(stranger.token()))
+                .exchange((request, response) -> response.getStatusCode().value());
+        assertThat(latestStatus).isEqualTo(404);
+        assertThat(historyStatus).isEqualTo(404);
+    }
+
+    @Test
+    void committedMeasurementsReachSseSubscriber() throws Exception {
+        var request = HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/v1/stream?deviceIds=" + fridgeId))
+                .header("Accept", "text/event-stream")
+                .header("Authorization", "Bearer " + owner.token())
+                .GET()
+                .build();
+        try (var client = HttpClient.newHttpClient()) {
+            var response = client.send(request, HttpResponse.BodyHandlers.ofLines());
+            assertThat(response.statusCode()).isEqualTo(200);
+            try (var body = response.body()) {
+                var lines = new CopyOnWriteArrayList<String>();
+                var reader = Thread.ofVirtual().start(() -> body.forEach(lines::add));
+                try {
+                    await().atMost(WAIT).until(() -> lines.stream().anyMatch(line -> line.contains("stream.ready")));
+                    publish(message());
+                    await().atMost(WAIT).untilAsserted(() -> {
+                        assertThat(lines).anyMatch(line -> line.startsWith("event:") && line.contains("telemetry"));
+                        assertThat(lines)
+                                .anyMatch(line -> line.startsWith("data:") && line.contains("\"temperature\":4.2"));
+                        assertThat(rowCount()).isEqualTo(4);
+                    });
+                } finally {
+                    reader.interrupt();
+                }
+            }
+        }
     }
 
     private void publish(ValidatedMessageV1 message) {
-        rabbitTemplate.convertAndSend(Exchanges.VALIDATED, RoutingKeys.TELEMETRY_V1, message);
+        rabbitTemplate.convertAndSend(Exchanges.VALIDATED, RoutingKeys.TELEMETRY_V1, message, raw -> {
+            raw.getMessageProperties()
+                    .setHeader(
+                            Headers.X_MESSAGE_ID, message.envelope().messageId().toString());
+            raw.getMessageProperties().setHeader(Headers.X_GATEWAY_ID, message.gatewayId());
+            return raw;
+        });
     }
 
     /** Пример из контракта, переписанный на gatewayId этого теста, — так его отдал бы ingest. */
     private ValidatedMessageV1 message() {
         Envelope example = jsonMapper.readValue(EXAMPLE.toFile(), Envelope.class);
+        var payload = jsonMapper.convertValue(example.payload(), TelemetryPayload.class);
+        var samples = payload.samples().stream()
+                .map(sample -> new TelemetryPayload.Sample(sample.deviceId(), ts, sample.metrics()))
+                .toList();
         Envelope envelope = new Envelope(
                 example.schemaVersion(),
                 Ids.newId(),
                 gatewayId,
                 example.type(),
-                example.sentAt(),
+                ts,
                 example.bootId(),
                 example.seq(),
-                example.payload(),
+                new TelemetryPayload(samples),
                 example.signature());
-        return new ValidatedMessageV1(envelope, Instant.parse("2026-11-05T10:15:31Z"), gatewayId, false);
+        return new ValidatedMessageV1(envelope, ts, gatewayId, false);
     }
 
-    private static Map<String, Double> metricValues(List<Map<String, Object>> rows) {
-        return rows.stream()
-                .collect(Collectors.toMap(
-                        row -> (String) row.get("metric"), row -> ((Number) row.get("value")).doubleValue()));
+    private UUID discover(String externalId) {
+        discovery.discover(
+                gatewayId,
+                Ids.newId(),
+                ts,
+                new DeviceDiscoveredPayload(externalId, "TEMPERATURE", List.of(), Map.of()));
+        return devices.resolveAnyStatus(gatewayId, externalId).orElseThrow().id();
     }
 
-    private UUID device(String deviceExternalId) {
-        return deviceResolver.resolve(gatewayId, deviceExternalId).orElseThrow().deviceId();
+    private UserSession registerUser() {
+        String email = Ids.newId() + "@telemetry.example";
+        String password = "Test-password-123!";
+        var user = http.post()
+                .uri("/auth/register")
+                .body(Map.of("email", email, "password", password, "displayName", "Telemetry test"))
+                .retrieve()
+                .body(UserDto.class);
+        var session = http.post()
+                .uri("/auth/login")
+                .body(Map.of("email", email, "password", password))
+                .retrieve()
+                .body(LoginResponse.class);
+        return new UserSession(user.getId(), session.getAccessToken());
+    }
+
+    private TelemetryHistoryDto history(Instant from, Instant to, String resolution) {
+        return http.get()
+                .uri(HISTORY, hallId, from, to, resolution)
+                .headers(headers -> headers.setBearerAuth(owner.token()))
+                .retrieve()
+                .body(TelemetryHistoryDto.class);
     }
 
     private int rowCount() {
-        return deviceIds.stream()
-                .mapToInt(id -> jdbc.queryForObject(
-                        "SELECT count(*) FROM telemetry.measurements WHERE device_id = ?", Integer.class, id))
-                .sum();
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM telemetry.measurements WHERE device_id IN (?, ?)",
+                Integer.class,
+                fridgeId,
+                hallId);
     }
 
     private boolean ownRows(List<Measurement> rows) {
         return rows != null
                 && !rows.isEmpty()
-                && deviceIds.contains(rows.getFirst().deviceId());
+                && rows.stream().allMatch(row -> List.of(fridgeId, hallId).contains(row.deviceId()));
     }
+
+    private record UserSession(UUID id, String token) {}
 }

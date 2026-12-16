@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -16,6 +17,16 @@ public interface GatewayRepository extends JpaRepository<Gateway, UUID> {
     Optional<Gateway> findByExternalId(String externalId);
 
     Optional<Gateway> findByIdAndOwnerId(UUID id, UUID ownerId);
+
+    @Modifying
+    @Query(value = """
+            INSERT INTO devices.gateways
+                (id, owner_id, external_id, name, mqtt_password_hash, registration_key, created_at, updated_at)
+            VALUES (:#{#gateway.id}, :#{#gateway.ownerId}, :#{#gateway.externalId}, :#{#gateway.name},
+                    :#{#gateway.mqttPasswordHash}, :key, :#{#gateway.createdAt}, :#{#gateway.updatedAt})
+            ON CONFLICT (owner_id, registration_key) DO NOTHING
+            """, nativeQuery = true)
+    int insertRegistration(@Param("gateway") Gateway gateway, @Param("key") UUID key);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select g from Gateway g where g.id = :id")

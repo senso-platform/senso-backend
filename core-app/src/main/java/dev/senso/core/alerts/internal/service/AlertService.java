@@ -5,6 +5,7 @@ import dev.senso.core.alerts.api.AlertFilter;
 import dev.senso.core.alerts.api.AlertQueries;
 import dev.senso.core.alerts.api.AlertStatus;
 import dev.senso.core.alerts.api.AlertSummary;
+import dev.senso.core.alerts.api.AlertTransition;
 import dev.senso.core.alerts.api.AlertView;
 import dev.senso.core.alerts.api.events.AlertStateChangedV1;
 import dev.senso.core.alerts.internal.domain.Alert;
@@ -23,6 +24,7 @@ import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -33,8 +35,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Read side and owner lifecycle commands. Ownership is enforced here, not in a future controller (AGENTS.md §3.10):
- * a foreign alert is indistinguishable from a missing one ({@link NotFoundException} → 404).
+ * Чтение и смена состояния алертов. Проверяем владельца в сервисе, включая чтение истории.
+ * Чужой и отсутствующий алерт дают одинаковый ответ ({@link NotFoundException} → 404).
  */
 @Service
 public class AlertService implements AlertQueries, AlertCommands {
@@ -105,6 +107,12 @@ public class AlertService implements AlertQueries, AlertCommands {
                 rows.stream().map(mapper::toView).toList(),
                 params.limit(),
                 row -> new Cursor(row.lastOccurredAt(), row.id()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AlertTransition> history(UUID ownerId, UUID alertId) {
+        return history.list(owned(ownerId, alertId).getId());
     }
 
     @Override

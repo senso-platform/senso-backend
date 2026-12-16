@@ -56,4 +56,28 @@ public class RefreshToken {
         this.createdAt = createdAt;
         this.userAgent = userAgent;
     }
+
+    public UUID getUserId() {
+        return userId;
+    }
+
+    public UUID getFamilyId() {
+        return familyId;
+    }
+
+    public boolean isUsed() {
+        return usedAt != null;
+    }
+
+    public boolean isRevoked() {
+        return revokedAt != null;
+    }
+
+    public boolean isExpiredAt(Instant now) {
+        return !expiresAt.isAfter(now);
+    }
+
+    public void markUsed(Instant now) {
+        usedAt = now;
+    }
 }

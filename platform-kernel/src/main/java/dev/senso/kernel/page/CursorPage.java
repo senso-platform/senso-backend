@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Page result with an opaque forward-only cursor (ADR-0001 §9.1).
+ * Страница результата и непрозрачный курсор «только вперёд» (ADR-0001 §9.1).
  *
  * <p>Как пользоваться (keyset-пагинация):
  *

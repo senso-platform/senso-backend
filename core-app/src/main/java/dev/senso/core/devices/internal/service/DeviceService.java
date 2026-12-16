@@ -16,6 +16,7 @@ import dev.senso.kernel.page.Cursor;
 import dev.senso.kernel.page.CursorPage;
 import dev.senso.kernel.page.PageRequestParams;
 import java.time.Clock;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -34,12 +35,19 @@ public class DeviceService implements DeviceQueries {
     private final GatewayRepository gateways;
     private final DeviceMapper mapper;
     private final Clock clock;
+    private final RegistryEvents events;
 
-    public DeviceService(DeviceRepository devices, GatewayRepository gateways, DeviceMapper mapper, Clock clock) {
+    public DeviceService(
+            DeviceRepository devices,
+            GatewayRepository gateways,
+            DeviceMapper mapper,
+            Clock clock,
+            RegistryEvents events) {
         this.devices = devices;
         this.gateways = gateways;
         this.mapper = mapper;
         this.clock = clock;
+        this.events = events;
     }
 
     /** Trusted worker lookup: only approved, enabled devices can accept telemetry. */
@@ -75,27 +83,38 @@ public class DeviceService implements DeviceQueries {
     @Override
     @Transactional(readOnly = true)
     public DeviceView find(UUID ownerId, UUID deviceId) {
-        if (deviceId == null) {
+        if (ownerId == null || deviceId == null) {
             throw new NotFoundException("Device not found");
         }
-        Device device = devices.findById(deviceId).orElseThrow(() -> new NotFoundException("Device not found"));
-        ownedGateway(ownerId, device.getGatewayId());
-        return mapper.toView(device);
+        return devices.findById(deviceId)
+                .filter(device -> gateways.findByIdAndOwnerId(device.getGatewayId(), ownerId)
+                        .isPresent())
+                .map(mapper::toView)
+                .orElseThrow(() -> new NotFoundException("Device not found"));
     }
 
     @Override
     @Transactional(readOnly = true)
     public CursorPage<DeviceView> list(UUID ownerId, UUID gatewayId, PageRequestParams params) {
+        return listFiltered(ownerId, new DeviceFilters(gatewayId, null, null, null, null), params);
+    }
+
+    @Transactional(readOnly = true)
+    public CursorPage<DeviceView> listFiltered(UUID ownerId, DeviceFilters filters, PageRequestParams params) {
         if (ownerId == null) {
             throw new NotFoundException("User not found");
         }
-        if (gatewayId != null) {
-            ownedGateway(ownerId, gatewayId);
+        if (filters.gatewayId() != null) {
+            ownedGateway(ownerId, filters.gatewayId());
         }
         Cursor cursor = params.decodeCursor();
         var rows = devices.findPage(
                 ownerId,
-                gatewayId,
+                filters.gatewayId(),
+                filters.status() == null ? null : filters.status().name(),
+                filters.connectivity() == null ? null : filters.connectivity().name(),
+                filters.type(),
+                filters.searchPrefix(),
                 cursor == null ? null : cursor.timestamp(),
                 cursor == null ? null : cursor.id(),
                 params.fetchSize());
@@ -131,7 +150,10 @@ public class DeviceService implements DeviceQueries {
         if (name == null || name.isBlank() || name.length() > 128) {
             throw new ValidationException("Device name must contain between 1 and 128 characters");
         }
-        device.rename(name, clock.instant());
+        if (!Objects.equals(device.getName(), name)) {
+            device.rename(name, clock.instant());
+            events.deviceChanged(ownerId, device);
+        }
         return mapper.toView(device);
     }
 
@@ -143,6 +165,7 @@ public class DeviceService implements DeviceQueries {
         DeviceStatus previous = device.getStatus();
         device.changeStatus(target, ownerId, clock.instant());
         if (previous != target) {
+            events.deviceChanged(ownerId, device);
             try (var user = MDC.putCloseable("userId", ownerId.toString());
                     var gateway =
                             MDC.putCloseable("gatewayId", device.getGatewayId().toString());

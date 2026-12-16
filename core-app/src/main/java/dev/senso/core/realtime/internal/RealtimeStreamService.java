@@ -53,7 +53,7 @@ public class RealtimeStreamService {
     }
 
     /** Чужое устройство даёт NotFoundException (404). */
-    public SseEmitter open(UUID userId, List<UUID> requestedDeviceIds) {
+    public SseEmitter open(UUID userId, List<UUID> requestedDeviceIds, Instant tokenExpiresAt) {
         Set<UUID> deviceIds = new LinkedHashSet<>();
         requestedDeviceIds.stream().filter(Objects::nonNull).forEach(deviceIds::add);
         if (deviceIds.size() > properties.maxDevicesPerStream()) {
@@ -69,7 +69,14 @@ public class RealtimeStreamService {
 
         Instant now = clock.instant();
         Instant closesAt = now.plus(properties.maxConnectionDuration());
-        SseEmitter emitter = new SseEmitter(properties.maxConnectionDuration().toMillis() + EMITTER_TIMEOUT_MARGIN_MS);
+        if (tokenExpiresAt.isBefore(closesAt)) {
+            closesAt = tokenExpiresAt;
+        }
+        if (!now.isBefore(closesAt)) {
+            throw new dev.senso.kernel.error.UnauthorizedException("Access token expired");
+        }
+        SseEmitter emitter =
+                new SseEmitter(java.time.Duration.between(now, closesAt).toMillis() + EMITTER_TIMEOUT_MARGIN_MS);
         SseConnection connection = new SseConnection(Ids.newId(), userId, deviceIds, closesAt, emitter);
 
         // При обрыве соединение удаляется из реестра.

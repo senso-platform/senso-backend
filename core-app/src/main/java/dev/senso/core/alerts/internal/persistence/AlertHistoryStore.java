@@ -1,15 +1,18 @@
 package dev.senso.core.alerts.internal.persistence;
 
+import dev.senso.core.alerts.api.AlertTransition;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Append-only lifecycle audit. History writes are part of the same transaction as the alert change. */
+/** Запись истории выполняется в той же транзакции, что и изменение алерта. */
 @Repository
 public class AlertHistoryStore {
 
@@ -31,7 +34,21 @@ public class AlertHistoryStore {
         jdbc.update(INSERT, alertId, OffsetDateTime.ofInstant(at, ZoneOffset.UTC), actor, action.name(), json);
     }
 
-    /** Actions are a closed set enforced by the DB CHECK constraint. */
+    /** История содержит по одной записи на фактический переход состояния. */
+    public List<AlertTransition> list(UUID alertId) {
+        return jdbc.query(
+                """
+                SELECT at, actor, action, details FROM alerts.alert_history
+                WHERE alert_id = ? ORDER BY at, id
+                """,
+                (rs, row) -> new AlertTransition(
+                        rs.getObject("at", OffsetDateTime.class).toInstant(),
+                        rs.getObject("actor", UUID.class),
+                        rs.getString("action"),
+                        jsonMapper.readValue(rs.getString("details"), new TypeReference<Map<String, Object>>() {})),
+                alertId);
+    }
+
     public enum HistoryAction {
         RAISED,
         ACKNOWLEDGED,

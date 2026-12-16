@@ -1,0 +1,7 @@
+# Локальный Core запущен на хосте. Не публикуйте /internal/ во внешнюю сеть.
+services:
+  rabbitmq:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./rabbitmq/local-mqtt-auth.conf:/etc/rabbitmq/conf.d/90-mqtt-auth.conf:ro

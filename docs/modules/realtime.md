@@ -54,8 +54,7 @@ AGENTS.md §6: потеря на «последней миле» допусти�
 
 ## Входящие сообщения (ожидаемые форматы)
 
-Публикаторов пока нет: события alerts/devices и публикатор `senso.live` в telemetry не реализованы. Форматы ниже
-— предложение realtime для владельцев этих модулей.
+Оба листенера разбирают JSON без загрузки классов Java из заголовков AMQP.
 
 ### `senso.notifications` (fanout, публикуют alerts и devices через outbox, `@Externalized`)
 
@@ -103,19 +102,18 @@ AGENTS.md §6: потеря на «последней миле» допусти�
 | комментарий `: heartbeat` | Каждые 15 секунд | — |
 
 `id` растёт монотонно в пределах соединения. `Last-Event-ID` при переподключении не используется: пропущенное
-не досылается (ADR-0001 §9.3). Поток закрывается сервером через 15 минут (срок access-токена).
+не досылается (ADR-0001 §9.3). Срок соединения ограничен временем exp из JWT и настройкой maxConnectionDuration.
 
 ## Безопасность и разграничение доступа
 
 - Пользователь берётся только из `CurrentUserId` (проверенный JWT), никогда из параметров.
-  **Пока в `shared.security` нет реализации `CurrentUserId`, поток всегда отвечает 401.**
 - Права на каждое устройство из `deviceIds` проверяет `devices` (`DeviceQueries.find`). Один чужой id — `404`,
   поток не открывается.
 - Уведомления адресуются по `ownerId`: соединения других пользователей их не получают ни при каких условиях.
 - Живые значения уходят только соединениям, подписанным на устройство; привязка в брокере есть только у
   проверенных устройств; `deviceId` тела сверяется с ключом.
 - Изменение прав во время соединения (устройство отключили, шлюз удалили) применяется не позже чем через 15
-  минут, при следующем подключении. Событий devices, на которые можно было бы реагировать сразу, пока нет.
+  минут, при следующем подключении.
 - Лимиты: 20 устройств на поток, 5 потоков на пользователя (на инстанс), 1 значение в секунду на устройство.
 
 ## Подключение фронтенда
@@ -174,39 +172,18 @@ await fetchEventSource(`/api/v1/stream?deviceIds=${ids.join(',')}`, {
 
 ## Ручная проверка
 
-Полностью вручную поток можно проверить, только когда появится проверка JWT (`shared.security`): сейчас
-`/stream` отвечает 401 любому запросу, и это правильно. До этого сквозную проверку делает `RealtimeIT`.
+[Проверка с эмулятором](../dev/FRONTEND-MVP.md) проходит весь путь через брокер.
+Для ручной проверки получите JWT через `POST /api/v1/auth/login`. Откройте поток командой
 
-1. `docker compose -f deploy/docker-compose.yml up -d` — PostgreSQL и RabbitMQ.
-2. `./mvnw -pl core-app -am spring-boot:run -Dspring-boot.run.profiles=local`.
-3. Без токена: `curl -i -N http://localhost:8080/api/v1/stream` → `401`, `application/problem+json`.
-4. После появления security: получить access-токен через вход (путь — по контракту identity), затем
-   `curl -N -H "Authorization: Bearer $TOKEN" -H "Accept: text/event-stream" "http://localhost:8080/api/v1/stream?deviceIds=<uuid своего устройства>"`
-   — сразу придёт `event:stream.ready`, раз в 15 с `:heartbeat`.
-5. Сгенерировать событие владельца (management UI http://localhost:15672, `senso-admin` / пароль из
-   `deploy/.env`, или HTTP API):
+```bash
+curl -N -H "Authorization: Bearer $TOKEN" -H "Accept: text/event-stream" "http://localhost:8080/api/v1/stream?deviceIds=$DEVICE_ID"
+```
 
-   ```bash
-   curl -u senso-admin:admin-dev-pass -H 'content-type: application/json' \
-     -X POST http://localhost:15672/api/exchanges/senso/senso.notifications/publish \
-     -d '{"properties":{},"routing_key":"alert.created","payload":"{\"ownerId\":\"<uuid пользователя>\",\"alertId\":\"test-1\"}","payload_encoding":"string"}'
-   ```
-
-   Живое значение — то же в обменник `senso.live` с `routing_key` `device.<uuid>` и телом
-   `{"deviceId":"<uuid>","metrics":{"temperature":4.2}}`.
-6. Разграничение: второй пользователь со своим токеном не получает событие с чужим `ownerId`; запрос с чужим
-   `deviceIds` → `404`.
-7. Отключение: прервать `curl` (Ctrl+C) — в течение 15 с (heartbeat) соединение исчезнет из метрики
-   `sse_connections` (`/actuator/prometheus`), а привязка `device.<uuid>` — из очереди
-   `senso.realtime.live.*` в management UI. Повторный `curl` снова получает `stream.ready`.
+Первым приходит `stream.ready`, затем раз в 15 секунд комментарий heartbeat.
+Чужое устройство даёт 404. Запрос без токена возвращает 401.
 
 ## Ограничения и открытые вопросы
 
-- **Нет проверки JWT** (`shared.security`, реализация `CurrentUserId`): без неё поток всегда `401`.
-- **Срок токена недоступен realtime**: поток закрывается через 15 минут после открытия, а не точно в `exp`. Когда
-  появится security, стоит отдавать `exp` (например, через `platform-kernel`) и закрывать по нему.
-- **`/stream` нет в OpenAPI-контракте**, контроллер не реализует сгенерированный интерфейс. Решить с TL.
-- **Нет публикаторов**: события alerts/devices в `senso.notifications` и `senso.live` в telemetry.
 - Изменение прав применяется при переподключении (до 15 минут), а не мгновенно.
 - Медленный клиент может задержать рассылку на инстансе: отправка синхронная, в потоке листенера.
 - Поиск соединений пользователя — перебор реестра инстанса (достаточно для MVP).

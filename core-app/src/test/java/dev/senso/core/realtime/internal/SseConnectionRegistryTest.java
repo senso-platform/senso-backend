@@ -98,6 +98,22 @@ class SseConnectionRegistryTest {
     }
 
     @Test
+    void shutdownCompletesExistingAndConcurrentStreams() {
+        var existing = new RecordingConnection(alice, Set.of(device));
+        var late = new RecordingConnection(bob, Set.of(device));
+        registry.register(existing);
+        registry.closeAll();
+        registry.register(late);
+        registry.closeAll();
+
+        assertThat(existing.emitterClosed()).isTrue();
+        assertThat(late.emitterClosed()).isTrue();
+        assertThat(registry.size()).isZero();
+        verify(bindings).bind(device);
+        verify(bindings).unbind(device);
+    }
+
+    @Test
     void gaugeShowsOpenConnections() {
         registry.register(new RecordingConnection(alice, Set.of()));
         registry.register(new RecordingConnection(bob, Set.of()));

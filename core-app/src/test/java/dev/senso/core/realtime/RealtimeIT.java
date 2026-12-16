@@ -16,11 +16,9 @@ import dev.senso.core.devices.api.DeviceStatus;
 import dev.senso.core.devices.api.DeviceView;
 import dev.senso.core.realtime.internal.RealtimeStreamService;
 import dev.senso.core.realtime.internal.SseConnectionRegistry;
-import dev.senso.core.realtime.internal.web.RealtimeStreamController;
 import dev.senso.core.shared.web.ApiPathConfig;
 import dev.senso.kernel.error.NotFoundException;
 import dev.senso.kernel.id.Ids;
-import dev.senso.kernel.security.CurrentUserId;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -31,7 +29,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
@@ -45,23 +42,22 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
 import org.springframework.modulith.test.ApplicationModuleTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
 /** Интеграционный тест realtime с настоящими RabbitMQ и HTTP. */
 @ActiveProfiles("api")
 @ApplicationModuleTest(
         mode = ApplicationModuleTest.BootstrapMode.STANDALONE,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(RealtimeIT.HeaderAuthentication.class)
 class RealtimeIT extends IntegrationTestBase {
 
-    static final String USER_HEADER = "X-Test-User";
+    @MockitoBean
+    org.springframework.security.oauth2.jwt.JwtDecoder decoder;
+
+    @Autowired
+    java.time.Clock clock;
 
     @MockitoBean
     DeviceQueries devices;
@@ -159,12 +155,20 @@ class RealtimeIT extends IntegrationTestBase {
         String query = deviceIds.length == 0
                 ? ""
                 : "?deviceIds=" + Arrays.stream(deviceIds).map(UUID::toString).collect(Collectors.joining(","));
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(
-                        "http://localhost:" + port + ApiPathConfig.API_PREFIX + RealtimeStreamController.PATH + query))
+        HttpRequest.Builder request = HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + ApiPathConfig.API_PREFIX + "/stream" + query))
                 .header("Accept", "text/event-stream")
                 .GET();
         if (user != null) {
-            request.header(USER_HEADER, user.toString());
+            var now = clock.instant();
+            when(decoder.decode(user.toString()))
+                    .thenReturn(org.springframework.security.oauth2.jwt.Jwt.withTokenValue(user.toString())
+                            .header("alg", "RS256")
+                            .subject(user.toString())
+                            .issuedAt(now)
+                            .expiresAt(now.plusSeconds(900))
+                            .build());
+            request.header("Authorization", "Bearer " + user);
         }
         SseClient client = new SseClient(http.send(request.build(), HttpResponse.BodyHandlers.ofLines()));
         clients.add(client);
@@ -239,21 +243,6 @@ class RealtimeIT extends IntegrationTestBase {
 
         void close() {
             response.body().close();
-        }
-    }
-
-    /** Тестовый пользователь из заголовка X-Test-User. */
-    static class HeaderAuthentication {
-
-        @Bean
-        CurrentUserId testCurrentUserId() {
-            return () -> {
-                if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)) {
-                    return Optional.empty();
-                }
-                String header = attributes.getRequest().getHeader(USER_HEADER);
-                return header == null ? Optional.empty() : Optional.of(UUID.fromString(header));
-            };
         }
     }
 }
