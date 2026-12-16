@@ -39,7 +39,7 @@ class ApiPathPrefixIT extends IntegrationTestBase {
     @Test
     void actuatorStaysWithoutPrefix() {
         assertThat(get("/actuator/health")).isEqualTo(200);
-        assertThat(get("/api/v1/actuator/health")).isEqualTo(404);
+        assertThat(get("/api/v1/actuator/health")).isEqualTo(401);
     }
 
     private int postLogin(String path) {

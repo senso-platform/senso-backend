@@ -2,14 +2,18 @@ package dev.senso.core.telemetry.internal.service;
 
 import dev.senso.contracts.internal.ValidatedMessageV1;
 import dev.senso.contracts.mqtt.payload.TelemetryPayload;
-import dev.senso.core.telemetry.internal.domain.DeviceResolver;
-import dev.senso.core.telemetry.internal.domain.ResolvedDevice;
+import dev.senso.core.devices.api.DeviceQueries;
+import dev.senso.core.devices.api.DeviceStatus;
+import dev.senso.core.devices.api.DeviceView;
+import dev.senso.core.shared.role.WorkerRole;
+import dev.senso.core.telemetry.internal.messaging.LiveValuesPublisher;
 import dev.senso.core.telemetry.internal.persistence.Measurement;
 import dev.senso.core.telemetry.internal.persistence.MeasurementWriter;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +29,7 @@ import tools.jackson.databind.ObjectMapper;
  * сэмплов. Пакетирование между сообщениями не делаем (оптимизация для нагрузочного теста S5).
  */
 @Service
+@WorkerRole
 public class TelemetryWriteService {
 
     static final String WRITTEN = "telemetry.written";
@@ -35,8 +40,9 @@ public class TelemetryWriteService {
 
     private static final Logger log = LoggerFactory.getLogger(TelemetryWriteService.class);
 
-    private final DeviceResolver deviceResolver;
+    private final DeviceQueries devices;
     private final MeasurementWriter writer;
+    private final LiveValuesPublisher live;
     private final ObjectMapper objectMapper;
     private final Counter written;
     private final Counter droppedUnknown;
@@ -44,12 +50,14 @@ public class TelemetryWriteService {
     private final Timer writeTimer;
 
     public TelemetryWriteService(
-            DeviceResolver deviceResolver,
+            DeviceQueries devices,
             MeasurementWriter writer,
+            LiveValuesPublisher live,
             ObjectMapper objectMapper,
             MeterRegistry meterRegistry) {
-        this.deviceResolver = deviceResolver;
+        this.devices = devices;
         this.writer = writer;
+        this.live = live;
         this.objectMapper = objectMapper;
         this.written = Counter.builder(WRITTEN)
                 .description("Строки, записанные в telemetry.measurements (без дублей)")
@@ -65,26 +73,30 @@ public class TelemetryWriteService {
      * @return итог записи; исключение откатывает транзакцию, и листенер повторяет сообщение целиком
      */
     @Transactional
-    public WriteResult write(ValidatedMessageV1 message) {
+    public WriteResult write(ValidatedMessageV1 message, String traceparent) {
         TelemetryPayload payload = objectMapper.convertValue(message.envelope().payload(), TelemetryPayload.class);
         List<Measurement> rows = new ArrayList<>();
+        Map<String, Optional<DeviceView>> resolved = new HashMap<>();
         int unknown = 0;
         int inactive = 0;
         for (TelemetryPayload.Sample sample : payload.samples()) {
-            Optional<ResolvedDevice> device = deviceResolver.resolve(message.gatewayId(), sample.deviceId());
+            Optional<DeviceView> device = resolved.computeIfAbsent(
+                    sample.deviceId(), externalId -> devices.resolveAnyStatus(message.gatewayId(), externalId));
             int values = sample.metrics().size();
             if (device.isEmpty()) {
                 unknown += values;
-            } else if (!device.get().active()) {
+            } else if (device.get().status() != DeviceStatus.ACTIVE) {
                 inactive += values;
             } else {
                 for (Map.Entry<String, Double> metric : sample.metrics().entrySet()) {
-                    rows.add(new Measurement(sample.ts(), device.get().deviceId(), metric.getKey(), metric.getValue()));
+                    rows.add(new Measurement(sample.ts(), device.get().id(), metric.getKey(), metric.getValue()));
                 }
             }
         }
 
-        OptionalInt inserted = writeTimer.record(() -> writer.write(rows, message.receivedAt()));
+        MeasurementWriter.BatchResult batch = writeTimer.record(() -> writer.write(rows, message.receivedAt()));
+        OptionalInt inserted = batch.inserted();
+        live.publishAfterCommit(message.gatewayId(), message.envelope().messageId(), traceparent, batch.confirmed());
         inserted.ifPresent(written::increment);
         droppedUnknown.increment(unknown);
         droppedInactive.increment(inactive);

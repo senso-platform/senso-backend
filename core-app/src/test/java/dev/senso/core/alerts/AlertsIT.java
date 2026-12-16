@@ -192,6 +192,9 @@ class AlertsIT extends IntegrationTestBase {
         assertThat(resolved.status()).isEqualTo(AlertStatus.RESOLVED);
         assertThat(resolved.resolvedBy()).isEqualTo(owner);
         assertThat(historyActions(alertId)).containsExactly("RAISED", "ACKNOWLEDGED", "RESOLVED");
+        assertThat(queries.history(owner, alertId))
+                .extracting(item -> item.action())
+                .containsExactly("RAISED", "ACKNOWLEDGED", "RESOLVED");
         assertThat(commands.resolve(owner, alertId).status()).isEqualTo(AlertStatus.RESOLVED);
 
         publish(Ids.newId(), payload(DETECTED.plusSeconds(60), "CRITICAL"));
@@ -210,6 +213,7 @@ class AlertsIT extends IntegrationTestBase {
         UUID alertId = awaitAfterPublishing(Ids.newId(), payload());
 
         assertHiddenFromStranger(() -> queries.find(STRANGER, alertId));
+        assertHiddenFromStranger(() -> queries.history(STRANGER, alertId));
         assertHiddenFromStranger(() -> commands.acknowledge(STRANGER, alertId));
         assertHiddenFromStranger(() -> commands.resolve(STRANGER, alertId));
         assertThat(queries.list(STRANGER, AlertFilter.empty(), new PageRequestParams(50, null))

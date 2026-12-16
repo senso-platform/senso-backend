@@ -1,8 +1,13 @@
 package dev.senso.core.identity.internal.security;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.KeyUse;
+import com.nimbusds.jose.jwk.RSAKey;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -19,12 +24,14 @@ public class JwtKeyProvider {
 
     private final RSAPublicKey publicKey;
     private final RSAPrivateKey privateKey;
+    private final String keyId;
 
     public JwtKeyProvider(JwtProperties properties) {
         if (properties.generateIfMissing() && isBlank(properties.publicKey()) && isBlank(properties.privateKey())) {
             KeyPair keyPair = generateKeyPair();
             this.publicKey = (RSAPublicKey) keyPair.getPublic();
             this.privateKey = (RSAPrivateKey) keyPair.getPrivate();
+            this.keyId = createKeyId(publicKey);
             log.warn("JWT keys are not configured: generated a temporary RSA key pair (local profile only)");
             return;
         }
@@ -42,6 +49,8 @@ public class JwtKeyProvider {
             if (!publicKey.getModulus().equals(privateKey.getModulus())) {
                 throw new IllegalStateException("JWT public and private keys do not match");
             }
+
+            this.keyId = createKeyId(publicKey);
 
         } catch (Exception e) {
             throw new IllegalStateException("Failed to load RSA keys from configuration", e);
@@ -80,5 +89,25 @@ public class JwtKeyProvider {
 
     public RSAPrivateKey getPrivateKey() {
         return privateKey;
+    }
+
+    public String getKeyId() {
+        return keyId;
+    }
+
+    public RSAKey.Builder jwkBuilder() {
+        return new RSAKey.Builder(publicKey)
+                .keyID(keyId)
+                .keyUse(KeyUse.SIGNATURE)
+                .algorithm(JWSAlgorithm.RS256);
+    }
+
+    private static String createKeyId(RSAPublicKey publicKey) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(publicKey.getEncoded());
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("Failed to calculate JWT key ID", e);
+        }
     }
 }

@@ -103,6 +103,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     flood.add_argument("--messages", type=_bounded_integer(1, 100000), default=100)
     flood.add_argument("--rate", type=_bounded_integer(1, 100), default=10)
 
+    out_of_order = subparsers.add_parser(
+        "out-of-order", help="publish telemetry messages in reverse order"
+    )
+    _add_connection_arguments(out_of_order)
+
     malformed = subparsers.add_parser("malformed", help="publish one intentionally invalid message")
     _add_connection_arguments(malformed)
     malformed.add_argument(

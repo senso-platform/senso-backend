@@ -7,6 +7,8 @@
 
 ---
 
+[Подключение фронта, MQTT и сквозная проверка MVP](docs/dev/FRONTEND-MVP.md)
+
 ## Содержание
 
 - [Что делает сервис](#что-делает-сервис)
@@ -92,7 +94,7 @@ flowchart LR
 - JDK 21 (Temurin)
 - Docker Desktop / Docker Engine с Compose v2
 - Git
-- Python 3.12 (только для эмулятора, появится в S1–S2)
+- Python 3.12 (только для запуска эмулятора без Docker)
 - 8 ГБ RAM свободно для полного стека
 
 ### 1. Клонировать вместе с контрактами
@@ -152,19 +154,11 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --build
 | `emulator` | эмулятор шлюза |
 | `obs` | Prometheus, Grafana (с S5) |
 
-### 5. Отправить данные эмулятором (эмулятор `tools/emulator` в разработке)
+### 5. Проверить путь от MQTT до браузера
 
-Пока эмулятора нет, сообщение шлюза можно отправить `mosquitto_pub` — см. `deploy/README.md`.
-
-```bash
-cd tools/emulator
-python -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python -m emulator --scenario normal --gateways 1 --devices 3
-python -m emulator --scenario anomaly               # SECURITY_EVENT
-```
-
-Сценарии: `normal`, `anomaly`, `discover`, `malformed`, `duplicate`, `out-of-order`, `offline`, `flood`.
+[Сценарий MVP](docs/dev/FRONTEND-MVP.md) использует локальную HTTP-авторизацию RabbitMQ.
+Он создаёт шлюз через REST, подключает эмулятор, подтверждает устройство и проверяет графики, алерты и SSE.
+Для самостоятельных сценариев см. [README эмулятора](tools/emulator/README.md).
 
 ### 6. Сборка и проверки
 

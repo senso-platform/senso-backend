@@ -1,26 +1,29 @@
 package dev.senso.core.alerts.internal.messaging;
 
 import dev.senso.contracts.internal.ValidatedMessageV1;
+import dev.senso.contracts.messaging.Headers;
 import dev.senso.contracts.messaging.Queues;
 import dev.senso.contracts.mqtt.MessageType;
 import dev.senso.contracts.mqtt.payload.SecurityEventPayload;
 import dev.senso.core.alerts.internal.service.AlertIngestService;
 import dev.senso.core.shared.role.WorkerRole;
 import dev.senso.kernel.error.ValidationException;
+import java.util.regex.Pattern;
 import org.slf4j.MDC;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Consumes schema-validated {@code security.event.v1}. Acknowledgment is automatic after the method returns, i.e.
- * after the ingest transaction commits; an exception triggers the configured retries and finally
- * {@code q.dlq.failed}. The database deduplication makes those retries safe.
+ * Принимает проверенные события IDS. Контейнер подтверждает сообщение после коммита.
+ * При ошибке он повторяет попытки и затем отправляет сообщение в DLQ.
  */
 @Component
 @WorkerRole
 class AlertsListener {
 
+    private static final Pattern TRACEPARENT = Pattern.compile("^[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$");
     private final AlertIngestService ingestService;
     private final ObjectMapper objectMapper;
 
@@ -30,7 +33,15 @@ class AlertsListener {
     }
 
     @RabbitListener(queues = Queues.ALERTS_INBOUND)
-    void onMessage(ValidatedMessageV1 message) {
+    void onMessage(
+            ValidatedMessageV1 message, @Header(name = Headers.TRACEPARENT, required = false) String traceparent) {
+        var previous = MDC.getCopyOfContextMap();
+        if (traceparent != null) {
+            var match = TRACEPARENT.matcher(traceparent);
+            if (match.matches()) {
+                MDC.put("traceId", match.group(1));
+            }
+        }
         MDC.put("gatewayId", message.gatewayId());
         MDC.put("messageId", String.valueOf(message.envelope().messageId()));
         try {
@@ -47,9 +58,11 @@ class AlertsListener {
             }
             ingestService.accept(message, payload);
         } finally {
-            MDC.remove("gatewayId");
-            MDC.remove("messageId");
-            MDC.remove("deviceId");
+            if (previous == null) {
+                MDC.clear();
+            } else {
+                MDC.setContextMap(previous);
+            }
         }
     }
 }

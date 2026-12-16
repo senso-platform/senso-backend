@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 from uuid import UUID
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
+import senso_emulator.scenarios as scenarios
 from senso_emulator.config import EmulatorConfig
 from senso_emulator.invalid_messages import FUTURE_TIMESTAMP_OFFSET, INVALID_MESSAGE_VARIANTS
 from senso_emulator.messages import OutboundMessage
@@ -18,6 +20,7 @@ from senso_emulator.scenarios import (
     run_malformed,
     run_normal,
     run_offline,
+    run_out_of_order,
 )
 
 
@@ -278,6 +281,123 @@ def test_duplicate_republishes_same_object_and_serialized_bytes(
     assert result.messages == tuple(transport.messages)
     assert [message.document["seq"] for message in result.messages] == [0, 1, 1, 2]
     assert all(message.document["bootId"] == result.boot_id for message in result.messages)
+
+
+def test_out_of_order_session_and_contracts(
+    once_config: EmulatorConfig,
+    envelope_schema: dict,
+    gateway_status_schema: dict,
+    device_inventory_schema: dict,
+    telemetry_schema: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    created_sequences: list[int] = []
+    original_builder = scenarios.build_telemetry
+
+    def capture_builder(**kwargs: object) -> OutboundMessage:
+        message = original_builder(**kwargs)
+        created_sequences.append(message.document["seq"])
+        return message
+
+    monkeypatch.setattr(scenarios, "build_telemetry", capture_builder)
+    caplog.set_level("INFO", logger="senso_emulator.scenarios")
+    result = run_out_of_order(once_config, transport_factory=FakeTransport, clock=_fixed_clock)
+    transport = FakeTransport.instances[-1]
+
+    assert created_sequences == [2, 3]
+    assert transport.calls == [
+        ("connect", None),
+        ("publish", "GATEWAY_STATUS"),
+        ("publish", "DEVICE_INVENTORY"),
+        ("publish", "TELEMETRY"),
+        ("publish", "TELEMETRY"),
+        ("publish", "GATEWAY_STATUS"),
+        ("disconnect", None),
+    ]
+    assert tuple(transport.messages) == result.messages
+    assert [message.document["seq"] for message in result.messages] == [0, 1, 3, 2, 4]
+    assert result.online.document["payload"]["state"] == "ONLINE"
+    assert result.offline.document["payload"]["state"] == "OFFLINE"
+    assert all(message.document["bootId"] == result.boot_id for message in result.messages)
+    ids = [UUID(message.document["messageId"]) for message in result.messages]
+    assert len(set(ids)) == 5
+    assert all(message_id.version == 7 for message_id in ids)
+    assert transport.last_will.document["bootId"] == result.boot_id
+    assert transport.last_will.document["payload"]["state"] == "OFFLINE"
+    assert transport.last_will.retain and transport.last_will.qos == 1
+    assert all(message.qos == 1 for message in result.messages)
+    assert [message.retain for message in result.messages] == [True, False, False, False, True]
+    assert [message.topic.rsplit("/", 1)[-1] for message in result.messages] == [
+        "status",
+        "events",
+        "telemetry",
+        "telemetry",
+        "status",
+    ]
+    assert caplog.text.count("PUBACK received") == 5
+
+    envelope = Draft202012Validator(envelope_schema, format_checker=FormatChecker())
+    for message, payload_schema in zip(
+        result.messages,
+        (
+            gateway_status_schema,
+            device_inventory_schema,
+            telemetry_schema,
+            telemetry_schema,
+            gateway_status_schema,
+        ),
+        strict=True,
+    ):
+        payload = Draft202012Validator(payload_schema, format_checker=FormatChecker())
+        assert list(envelope.iter_errors(message.document)) == []
+        assert list(payload.iter_errors(message.document["payload"])) == []
+        assert json.loads(message.payload) == message.document
+        assert datetime.fromisoformat(message.document["sentAt"]) <= _fixed_clock()
+
+    newer = datetime.fromisoformat(result.telemetry_b.document["sentAt"])
+    older = datetime.fromisoformat(result.telemetry_a.document["sentAt"])
+    assert newer - older == timedelta(seconds=1)
+    assert newer == _fixed_clock() - timedelta(seconds=1)
+    samples_a = result.telemetry_a.document["payload"]["samples"]
+    samples_b = result.telemetry_b.document["payload"]["samples"]
+    assert {sample["deviceId"] for sample in samples_a} == {
+        device["deviceId"] for device in result.inventory.document["payload"]["devices"]
+    }
+    assert len(samples_a) == len(samples_b) == 2
+    for sample_a, sample_b in zip(samples_a, samples_b, strict=True):
+        assert sample_a["deviceId"] == sample_b["deviceId"]
+        assert sample_a["metrics"].keys() == sample_b["metrics"].keys()
+        assert datetime.fromisoformat(sample_a["ts"]) == older
+        assert datetime.fromisoformat(sample_b["ts"]) == newer
+
+
+def test_out_of_order_measurements_are_reproducible(once_config: EmulatorConfig) -> None:
+    first = run_out_of_order(once_config, transport_factory=FakeTransport, clock=_fixed_clock)
+    second = run_out_of_order(once_config, transport_factory=FakeTransport, clock=_fixed_clock)
+
+    for first_message, second_message in zip(
+        first.messages[2:4], second.messages[2:4], strict=True
+    ):
+        assert first_message.document["payload"] == second_message.document["payload"]
+    assert first.boot_id != second.boot_id
+    assert first.telemetry_a.document["messageId"] != second.telemetry_a.document["messageId"]
+
+
+@pytest.mark.parametrize("failed_publish", [1, 2, 3, 4, 5])
+def test_out_of_order_aborts_on_unconfirmed_publish(
+    once_config: EmulatorConfig, failed_publish: int
+) -> None:
+    FakeTransport.fail_publish_number = failed_publish
+    FakeTransport.abort_error = MqttTransportError("cleanup failure")
+
+    with pytest.raises(MqttTransportError, match="confirmation"):
+        run_out_of_order(once_config, transport_factory=FakeTransport, clock=_fixed_clock)
+
+    transport = FakeTransport.instances[-1]
+    assert len(transport.messages) == failed_publish
+    assert transport.calls[-1] == ("abort", None)
+    assert ("disconnect", None) not in transport.calls
 
 
 @pytest.mark.parametrize("variant", sorted(INVALID_MESSAGE_VARIANTS))

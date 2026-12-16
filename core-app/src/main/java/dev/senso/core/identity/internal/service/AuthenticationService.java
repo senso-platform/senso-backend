@@ -6,6 +6,8 @@ import dev.senso.core.identity.internal.repository.UserRepository;
 import dev.senso.core.identity.internal.security.JwtService;
 import dev.senso.core.identity.internal.security.PasswordService;
 import dev.senso.kernel.error.UnauthorizedException;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,5 +51,18 @@ public class AuthenticationService {
         String refreshToken = refreshTokenService.create(user.getId(), userAgent);
 
         return new LoginResult(accessToken, refreshToken);
+    }
+
+    @Transactional
+    public Optional<LoginResult> refresh(String refreshToken, String userAgent) {
+        // При повторном использовании токена отзыв семейства коммитится до формирования 401 в контроллере.
+        return refreshTokenService
+                .rotate(refreshToken, userAgent)
+                .map(rotation ->
+                        new LoginResult(jwtService.createAccessToken(rotation.user()), rotation.refreshToken()));
+    }
+
+    public void logout(String refreshToken, UUID userId) {
+        refreshTokenService.revoke(refreshToken, userId);
     }
 }

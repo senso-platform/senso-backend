@@ -5,6 +5,7 @@ import static org.mockito.Mockito.*;
 
 import dev.senso.core.identity.internal.domain.RefreshToken;
 import dev.senso.core.identity.internal.repository.RefreshTokenRepository;
+import dev.senso.core.identity.internal.repository.UserRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -37,7 +39,8 @@ class RefreshTokenServiceTest {
     void setUp() {
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
-        refreshTokenService = new RefreshTokenService(refreshTokenRepository, clock);
+        refreshTokenService = new RefreshTokenService(
+                refreshTokenRepository, mock(UserRepository.class), mock(JdbcTemplate.class), clock);
     }
 
     @Test

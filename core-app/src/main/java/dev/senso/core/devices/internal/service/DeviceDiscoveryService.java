@@ -3,6 +3,7 @@ package dev.senso.core.devices.internal.service;
 import dev.senso.contracts.mqtt.payload.DeviceDiscoveredPayload;
 import dev.senso.contracts.mqtt.payload.DeviceInventoryPayload;
 import dev.senso.contracts.mqtt.payload.GatewayStatusPayload;
+import dev.senso.core.devices.api.Connectivity;
 import dev.senso.core.devices.api.DeviceCapability;
 import dev.senso.core.devices.api.DeviceStatus;
 import dev.senso.core.devices.api.GatewayState;
@@ -28,9 +29,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Application operations for schema-validated gateway observations. This is not a broker consumer:
- * ingest validation and its AMQP adapter must be connected before accepting external traffic.
- * All mutations serialize on the gateway row, including owner commands in {@link DeviceService}.
+ * Обрабатывает наблюдения шлюза после проверки схемы в ingest. Изменения под блокировкой строки шлюза
+ * сериализуются с командами владельца в {@link DeviceService}.
  */
 @Service
 public class DeviceDiscoveryService {
@@ -42,18 +42,21 @@ public class DeviceDiscoveryService {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final MeterRegistry meters;
+    private final RegistryEvents events;
 
     public DeviceDiscoveryService(
             GatewayRepository gateways,
             DeviceRepository devices,
             JdbcTemplate jdbc,
             Clock clock,
-            MeterRegistry meters) {
+            MeterRegistry meters,
+            RegistryEvents events) {
         this.gateways = gateways;
         this.devices = devices;
         this.jdbc = jdbc;
         this.clock = clock;
         this.meters = meters;
+        this.events = events;
     }
 
     @Transactional
@@ -93,7 +96,11 @@ public class DeviceDiscoveryService {
         Instant now = clock.instant();
         for (Device device : devices.findAllByGatewayId(gateway.getId())) {
             if (!present.contains(device.getExternalId())) {
+                Connectivity previous = device.getConnectivity();
                 device.disconnect(sentAt, now);
+                if (previous != device.getConnectivity()) {
+                    events.deviceChanged(gateway.getOwnerId(), device);
+                }
             }
         }
         gateway.setInventoryAt(sentAt);
@@ -114,7 +121,11 @@ public class DeviceDiscoveryService {
         if (state == GatewayState.UNKNOWN) {
             throw new ValidationException("Unsupported gateway state");
         }
+        GatewayState previous = gateway.getState();
         boolean applied = gateway.applyStatus(state, bootId, sentAt, payload.firmware(), clock.instant());
+        if (previous != gateway.getState()) {
+            events.gatewayStatusChanged(gateway);
+        }
         count("gateway_status", applied ? "applied" : "stale");
     }
 
@@ -151,10 +162,16 @@ public class DeviceDiscoveryService {
                 : payload.capabilities().stream()
                         .map(capability -> new DeviceCapability(capability.metric(), capability.unit()))
                         .toList();
-        // Inventory omits metadata. Preserve the previously discovered document in that case.
+        // Inventory не передаёт metadata, поэтому сохраняем ранее полученное значение.
         Map<String, Object> metadata =
                 payload.metadata() == null ? device == null ? Map.of() : device.getMetadata() : payload.metadata();
         Instant now = clock.instant();
+        boolean changed = device == null
+                || device.getStatus() == DeviceStatus.REJECTED
+                || device.getConnectivity() != Connectivity.ONLINE
+                || !device.getDeviceType().equals(payload.deviceType())
+                || !device.getCapabilities().equals(capabilities)
+                || !device.getMetadata().equals(metadata);
         if (device == null) {
             device = new Device(
                     Ids.newId(),
@@ -167,6 +184,9 @@ public class DeviceDiscoveryService {
             device = devices.save(device);
         }
         device.discover(payload.deviceType(), capabilities, metadata, observedAt, now);
+        if (changed) {
+            events.deviceChanged(gateway.getOwnerId(), device);
+        }
     }
 
     private void count(String operation, String result) {

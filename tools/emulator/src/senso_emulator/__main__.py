@@ -14,6 +14,7 @@ from senso_emulator.scenarios import (
     run_malformed,
     run_normal,
     run_offline,
+    run_out_of_order,
 )
 
 
@@ -46,6 +47,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             except KeyboardInterrupt:
                 print("interrupted", file=sys.stderr)
                 return 130
+            return 0
+        if args.scenario == "out-of-order":
+            run_out_of_order(config)
             return 0
         raise ConfigError("unsupported scenario")
     except ConfigError as exc:

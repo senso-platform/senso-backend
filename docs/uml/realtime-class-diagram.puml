@@ -1,0 +1,114 @@
+@startuml
+title realtime — классы
+
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName Arial
+hide empty members
+
+package "dev.senso.core.realtime.internal" {
+  class RealtimeProperties <<record>> {
+    maxDevicesPerStream : int = 20
+    liveMinInterval : Duration = 1s
+    maxConnectionDuration : Duration = 15m
+    maxConnectionsPerUser : int = 5
+  }
+  class RealtimeConfiguration <<@Configuration>>
+  class SseConnection {
+    - id : UUID
+    - userId : UUID
+    - deviceIds : Set<UUID>
+    - closesAt : Instant
+    - emitter : SseEmitter
+    - lastEventId : long
+    + send(event, data) : boolean
+    + heartbeat() : boolean
+    + close()
+  }
+  class SseConnectionRegistry {
+    - connections : Map<UUID, SseConnection>
+    - deviceSubscribers : Map<UUID, Set<UUID>>
+    + register(SseConnection)
+    + unregister(UUID)
+    + connectionsOfUser(UUID) : List
+    + connectionsWatching(UUID) : List
+    + all() : Collection
+  }
+  class LiveValueThrottle {
+    + offer(deviceId, payload, now) : Optional<String>
+    + drainDue(now) : Map<UUID, String>
+  }
+  class RealtimeDispatcher {
+    + sendToOwner(ownerId, event, data) : int
+    + sendLiveValue(deviceId, data) : int
+    + heartbeat()
+    + closeExpired(now)
+  }
+  class RealtimeStreamService {
+    + open(userId, deviceIds) : SseEmitter
+  }
+  class StreamReady <<record>> {
+    connectionId : UUID
+    deviceIds : List<UUID>
+    closesAt : String
+  }
+}
+
+package "dev.senso.core.realtime.internal.web" {
+  class RealtimeStreamController <<@RestController>> {
+    + stream(deviceIds) : ResponseEntity<SseEmitter>
+  }
+}
+
+package "dev.senso.core.realtime.internal.messaging" {
+  class RealtimeTopology <<@Configuration>> {
+    realtimeNotificationsQueue() : AnonymousQueue
+    realtimeLiveQueue() : AnonymousQueue
+    realtimeDeclarables() : Declarables
+  }
+  class LiveBindings {
+    + bind(UUID)
+    + unbind(UUID)
+    - rebindAll()
+  }
+  class NotificationsListener {
+    + onNotification(Message)
+  }
+  class LiveTelemetryListener {
+    + onLiveValue(Message)
+  }
+  class RealtimeMaintenance {
+    + heartbeat()
+    + flushAndExpire()
+  }
+  class OwnerAddress <<record>> {
+    ownerId : UUID
+  }
+  class DeviceAddress <<record>> {
+    deviceId : UUID
+  }
+}
+
+interface "DeviceQueries\n(devices::api)" as DeviceQueries
+interface "CurrentUserId\n(platform-kernel)" as CurrentUserId
+
+RealtimeConfiguration ..> RealtimeProperties
+RealtimeStreamController --> RealtimeStreamService
+RealtimeStreamController --> CurrentUserId
+RealtimeStreamService --> DeviceQueries
+RealtimeStreamService --> SseConnectionRegistry
+RealtimeStreamService ..> SseConnection : creates
+RealtimeStreamService ..> StreamReady
+SseConnectionRegistry "1" o-- "*" SseConnection
+SseConnectionRegistry --> LiveBindings
+RealtimeDispatcher --> SseConnectionRegistry
+NotificationsListener --> RealtimeDispatcher
+NotificationsListener ..> OwnerAddress
+LiveTelemetryListener --> LiveValueThrottle
+LiveTelemetryListener --> RealtimeDispatcher
+LiveTelemetryListener ..> DeviceAddress
+RealtimeMaintenance --> LiveValueThrottle
+RealtimeMaintenance --> RealtimeDispatcher
+LiveBindings ..> RealtimeTopology : live queue
+LiveValueThrottle ..> RealtimeProperties
+@enduml

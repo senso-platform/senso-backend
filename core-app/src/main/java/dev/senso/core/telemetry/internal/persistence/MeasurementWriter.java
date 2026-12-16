@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalInt;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
@@ -27,13 +28,9 @@ public class MeasurementWriter {
         this.jdbc = jdbc;
     }
 
-    /**
-     * @return сколько строк реально вставлено (без дублей); пусто, если драйвер не сообщил счётчики
-     *     ({@link Statement#SUCCESS_NO_INFO}, например при {@code reWriteBatchedInserts=true}) — тогда число неизвестно
-     */
-    public OptionalInt write(List<Measurement> rows, Instant receivedAt) {
+    public BatchResult write(List<Measurement> rows, Instant receivedAt) {
         if (rows.isEmpty()) {
-            return OptionalInt.of(0);
+            return new BatchResult(OptionalInt.of(0), List.of());
         }
         int[] counts = jdbc.batchUpdate(INSERT, new BatchPreparedStatementSetter() {
             @Override
@@ -52,17 +49,25 @@ public class MeasurementWriter {
                 return rows.size();
             }
         });
-        return insertedRows(counts);
+        return batchResult(rows, counts);
     }
 
-    static OptionalInt insertedRows(int[] counts) {
-        int inserted = 0;
-        for (int count : counts) {
-            if (count == Statement.SUCCESS_NO_INFO) {
-                return OptionalInt.empty();
+    static BatchResult batchResult(List<Measurement> rows, int[] counts) {
+        List<Measurement> confirmed = new ArrayList<>();
+        boolean exact = true;
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] == Statement.SUCCESS_NO_INFO) {
+                exact = false;
+            } else if (counts[i] > 0) {
+                confirmed.add(rows.get(i));
             }
-            inserted += Math.max(count, 0);
         }
-        return OptionalInt.of(inserted);
+        return new BatchResult(exact ? OptionalInt.of(confirmed.size()) : OptionalInt.empty(), List.copyOf(confirmed));
     }
+
+    /**
+     * @param inserted число записанных строк, если драйвер сообщил все счётчики
+     * @param confirmed строки, о которых известно, что они вставлены, а не пропущены из-за конфликта
+     */
+    public record BatchResult(OptionalInt inserted, List<Measurement> confirmed) {}
 }

@@ -1,0 +1,66 @@
+@startuml
+title realtime — компоненты (роль api, один инстанс core-api)
+
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam componentStyle rectangle
+
+actor "Браузер\n(fetch-event-source)" as Browser
+node "nginx\nproxy_buffering off" as Proxy
+
+package "core-app, роль api" {
+  package "realtime" {
+    component "RealtimeStreamController\n(internal.web)" as Controller
+    component "RealtimeStreamService" as Service
+    component "SseConnectionRegistry\n(в памяти)" as Registry
+    component "RealtimeDispatcher" as Dispatcher
+    component "LiveValueThrottle" as Throttle
+    component "NotificationsListener" as NotifListener
+    component "LiveTelemetryListener" as LiveListener
+    component "RealtimeMaintenance\n(@Scheduled)" as Maintenance
+    component "LiveBindings" as Bindings
+    component "RealtimeTopology" as Topology
+  }
+  package "devices" {
+    interface "DeviceQueries\n(devices::api)" as DeviceQueries
+  }
+  package "platform-kernel" {
+    interface "CurrentUserId" as CurrentUserId
+  }
+}
+
+queue "anon: senso.realtime.notifications.*" as NotifQueue
+queue "anon: senso.realtime.live.*" as LiveQueue
+collections "senso.notifications\n(fanout)" as NotifExchange
+collections "senso.live\n(topic)" as LiveExchange
+
+Browser --> Proxy : GET /api/v1/stream\nAuthorization: Bearer
+Proxy --> Controller
+Controller --> CurrentUserId : кто пользователь
+Controller --> Service : open(userId, deviceIds)
+Service --> DeviceQueries : find(userId, deviceId)\nчужое → 404
+Service --> Registry : register
+Registry --> Bindings : bind / unbind device.<uuid>
+Bindings ..> LiveExchange : declareBinding
+
+NotifExchange --> NotifQueue
+LiveExchange --> LiveQueue : device.<uuid>
+NotifQueue --> NotifListener
+LiveQueue --> LiveListener
+NotifListener --> Dispatcher : sendToOwner(ownerId, …)
+LiveListener --> Throttle : offer
+LiveListener --> Dispatcher : sendLiveValue(deviceId, …)
+Maintenance --> Throttle : drainDue
+Maintenance --> Dispatcher : heartbeat / closeExpired
+Dispatcher --> Registry : connectionsOfUser / connectionsWatching
+Dispatcher ..> Browser : SSE-событие
+Topology ..> NotifQueue : объявляет
+Topology ..> LiveQueue : объявляет
+
+note bottom of Registry
+  Ничего не хранит в БД.
+  Пропущенное при обрыве клиент
+  перезапрашивает через REST.
+end note
+@enduml

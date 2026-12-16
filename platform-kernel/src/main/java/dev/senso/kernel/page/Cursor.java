@@ -5,13 +5,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Keyset cursor: base64url-encoded JSON {@code {"us":<epochMicros>,"id":"<uuid>"}}.
- * The pair (timestamp, id) matches the sort order of list queries (AGENTS.md §5).
+ * Курсор keyset-пагинации: JSON {@code {"us":<epochMicros>,"id":"<uuid>"}} в base64url.
+ * Пара (timestamp, id) совпадает с порядком сортировки в запросах списков (AGENTS.md §5).
  *
  * <p>Точность — микросекунды, как у PostgreSQL {@code timestamptz}. С миллисекундами курсор «округлял» время
  * последней записи страницы, и записи с тем же временем, но меньшим id, пропускались на следующей странице.
@@ -25,10 +26,8 @@ public record Cursor(Instant timestamp, UUID id) {
             Pattern.compile("^\\{\"us\":(\\d{1,19}),\"id\":\"([0-9a-fA-F-]{36})\"\\}$");
 
     public Cursor {
-        if (timestamp == null || id == null) {
-            throw new IllegalArgumentException("cursor parts must not be null");
-        }
-        timestamp = timestamp.truncatedTo(ChronoUnit.MICROS);
+        timestamp = Objects.requireNonNull(timestamp, "timestamp").truncatedTo(ChronoUnit.MICROS);
+        id = Objects.requireNonNull(id, "id");
     }
 
     public String encode() {
