@@ -3,7 +3,7 @@
 Утилита на Python 3.12 эмулирует один IoT-шлюз и публикует MQTT-сообщения,
 соответствующие JSON Schema из `../../contracts/mqtt`. Для MQTT-транспорта используется
 Paho MQTT, а для UUID v7 — пакет `uuid6`. Реализованы ограниченные сценарии
-`normal`, `offline`, `anomaly`, `discover`, `duplicate`, `malformed` и `out-of-order`.
+`normal`, `offline`, `anomaly`, `discover`, `duplicate`, `malformed`, `flood` и `out-of-order`.
 
 Эмулятор работает по MQTT 3.1.1 и дожидается PUBACK после каждой публикации с QoS 1.
 Статусы `GATEWAY_STATUS` публикуются в retained-режиме в топик
@@ -388,11 +388,46 @@ MQTT-адрес и Management API должны указывать на один 
 нужны права создания и удаления пользователей, topic permissions, очередей и bindings, а также
 MQTT-подписки на status для проверки retained Last Will.
 
+## Сценарий `flood`
+
+`flood` отправляет ограниченную серию валидной телеметрии двух устройств с фиксированным seed 0.
+Порядок сессии: retained ONLINE, DEVICE_INVENTORY, указанное число TELEMETRY, retained OFFLINE
+и штатный DISCONNECT. Каждая публикация использует QoS 1 и ожидает PUBACK. `--messages` задаёт
+число сообщений телеметрии (1–100000, по умолчанию 100), `--rate` — верхнюю целевую частоту
+в сообщениях в секунду (целое число 1–100, по умолчанию 10). Фактическая скорость может быть
+ниже из-за задержки PUBACK; пропущенные интервалы не накапливаются.
+
+Запускать только на согласованном тестовом стенде: при медленном или остановленном consumer
+сообщения могут накапливаться в RabbitMQ. PUBACK подтверждает приём брокером, но не успешную
+обработку ingest-app или запись в БД.
+
+Из `tools/emulator` в Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+$env:SENSO_EMULATOR_PASSWORD = 'emulator-dev-pass'
+python -m senso_emulator flood --messages 1000 --rate 100
+```
+
+Через Docker Compose из корня репозитория после запуска тестового RabbitMQ:
+
+```powershell
+$env:SENSO_EMULATOR_PASSWORD = 'emulator-dev-pass'
+docker compose -f deploy/docker-compose.yml --profile emulator run --rm --no-deps `
+  emulator flood --messages 1000 --rate 100
+```
+
+В конце выводятся статистика только телеметрии: `requested`, `attempted`, `confirmed` (PUBACK),
+`errors`, `elapsed` (секунды), `target_rate` и `actual_rate` (confirmed / elapsed). Статусы и
+inventory не учитываются. При ошибке или Ctrl+C выводятся частичные данные и этап сессии;
+неподтверждённая публикация могла попасть к брокеру. Ctrl+C завершает работу с кодом 130 и abort.
+При остановке или возврате системных часов назад сценарий ограниченно ждёт новую миллисекунду
+и завершает работу с ошибкой, не создавая время в будущем.
+
 ## Текущие ограничения
 
 - Эмулятор работает с одним шлюзом и реализует ограниченные сценарии `normal`, `offline`,
-  `anomaly`, `discover`, `duplicate`, `malformed` и `out-of-order`.
-- Сценарий `flood` пока не реализован.
+  `anomaly`, `discover`, `duplicate`, `malformed`, `flood` и `out-of-order`.
 - Используется MQTT 3.1.1 без TLS, что соответствует локальной Compose-конфигурации.
 - JSON Schema не включаются в Python-пакет и не копируются: тестам требуется репозиторий
   с рабочей копией сабмодуля `contracts`.

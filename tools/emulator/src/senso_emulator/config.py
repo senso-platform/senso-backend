@@ -5,7 +5,7 @@ import math
 import os
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from senso_emulator.invalid_messages import INVALID_MESSAGE_VARIANTS
@@ -98,6 +98,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     duplicate = subparsers.add_parser("duplicate", help="publish one logical event twice")
     _add_connection_arguments(duplicate)
 
+    flood = subparsers.add_parser("flood", help="publish bounded telemetry at a controlled rate")
+    _add_connection_arguments(flood)
+    flood.add_argument("--messages", type=_bounded_integer(1, 100000), default=100)
+    flood.add_argument("--rate", type=_bounded_integer(1, 100), default=10)
+
     out_of_order = subparsers.add_parser(
         "out-of-order", help="publish telemetry messages in reverse order"
     )
@@ -112,6 +117,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="invalid message variant",
     )
     return parser.parse_args(arguments)
+
+
+def _bounded_integer(minimum: int, maximum: int) -> Callable[[str], int]:
+    def parse(value: str) -> int:
+        try:
+            parsed = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError("must be an integer") from exc
+        if not minimum <= parsed <= maximum:
+            raise argparse.ArgumentTypeError(f"must be between {minimum} and {maximum}")
+        return parsed
+
+    return parse
 
 
 def _add_connection_arguments(parser: argparse.ArgumentParser) -> None:
